@@ -2,7 +2,7 @@
 // @id              macos-style-dock
 // @name            MacOS Style Dock
 // @description     Turns the Windows 11 taskbar into a macOS-style dock with magnifying icons
-// @version         1.2.6
+// @version         1.2.7
 // @author          Zach Vaughn
 // @github          https://github.com/zachvdev
 // @include         explorer.exe
@@ -203,10 +203,13 @@ along with the taskbar.
   Manager afterwards. (Ctrl+Shift+K alone isn't used, as apps like VS Code
   and Firefox need it.)
 
-Screens turned to portrait, and screens on another graphics card than the
-main one, keep the frosted glass. With several screens of the same size, a
-dock may keep the frosted glass until the pointer first passes over it. The
-mod's log says why, whenever the frosted glass is used instead.
+HDR screens get Liquid Glass too, matched to their SDR content brightness;
+HDR highlights behind the dock show at SDR white. Screens turned to portrait,
+and screens on another graphics card than the main one, keep the frosted
+glass. With several screens of the same size, a dock may keep the frosted
+glass until the pointer first passes over it. If one screen's glass fails,
+only that screen falls back to frosted glass. The mod's log says why,
+whenever the frosted glass is used instead.
 
 ## The icons
 
@@ -398,8 +401,9 @@ usual icon.
 - **App info.** Hover over an icon and press Ctrl+I to see the app's ID and
   .exe, for "App Icons" (see "Any app" above). Ctrl+I is only taken while the
   pointer's on an icon in the dock; anywhere else, it does what it always
-  does. To catch it, the mod watches the keyboard, acting on Ctrl+I (and Esc,
-  to close the card) and keeping nothing.
+  does. To catch it, the mod watches the keyboard only while the pointer's on
+  an icon in the dock (and for half a second after it leaves them all),
+  acting on Ctrl+I (and Esc, to close the card) and keeping nothing.
 
 ## Hot corners
 
@@ -1027,6 +1031,7 @@ ALTaleX's OpenGlass) showed how a taskbar can be given real refraction.
 #include <d3d11.h>
 #include <dwmapi.h>
 #include <dxgi1_2.h>
+#include <dxgi1_6.h>
 #include <shcore.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -1873,6 +1878,15 @@ HWND EnsureModWindow() {
 //
 // Containers of XAML objects are no_destroy (XAML shuts down first when
 // Explorer exits), and optional so ResetAll can destroy them.
+//
+// The list is shared by a process's UI threads: the tray's menus can be on two
+// threads of one process (ShellExperienceHost.exe's QuickActions and
+// ActionCenter, or ShellHost.exe's), each taking its shadows off. So it's
+// locked for every use, and each entry is used only by the thread it was made
+// on, its element's. XAML is called outside the lock, as it can call back into
+// the mod. An entry's own fields aren't locked: only its thread reads or
+// writes them, and std::list keeps an entry where it is while others are added
+// or removed.
 
 using Reapply = std::function<void(wux::FrameworkElement const&)>;
 
@@ -1881,8 +1895,10 @@ struct Override {
     wux::DependencyProperty dp{nullptr};
     wf::IInspectable original{nullptr};
     int64_t token = 0;
+    DWORD thread = 0;  // its element's UI thread, the only one that uses it
 };
 
+std::mutex g_overridesLock;
 [[clang::no_destroy]] std::optional<std::list<Override>> g_overrides{std::in_place};
 
 void RestoreLocalValue(wux::DependencyObject const& el, wux::DependencyProperty const& dp,
@@ -1892,24 +1908,52 @@ void RestoreLocalValue(wux::DependencyObject const& el, wux::DependencyProperty 
 }
 
 Override* FindOverride(wux::FrameworkElement const& el, wux::DependencyProperty const& dp) {
+    DWORD thread = GetCurrentThreadId();
+    std::lock_guard lock(g_overridesLock);
     if (!g_overrides) return nullptr;
     for (auto& o : *g_overrides) {
-        if (o.dp == dp && o.element.get() == el) return &o;
+        if (o.thread == thread && o.dp == dp && o.element.get() == el) return &o;
     }
     return nullptr;
 }
 
+// Made in full, then added under the lock.
 Override& Track(wux::FrameworkElement const& el, wux::DependencyProperty const& dp,
                 Reapply reapply = nullptr) {
     if (Override* o = FindOverride(el, dp)) return *o;
-    auto& o = g_overrides->emplace_back(Override{winrt::make_weak(el), dp, el.ReadLocalValue(dp)});
+    Override made{winrt::make_weak(el), dp, el.ReadLocalValue(dp), 0, GetCurrentThreadId()};
     if (reapply) {
-        o.token = el.RegisterPropertyChangedCallback(
+        made.token = el.RegisterPropertyChangedCallback(
             dp, [reapply](wux::DependencyObject const& sender, wux::DependencyProperty const&) {
                 Try([&] { reapply(sender.as<wux::FrameworkElement>()); });
             });
     }
-    return o;
+    std::lock_guard lock(g_overridesLock);
+    return g_overrides->emplace_back(std::move(made));
+}
+
+// This thread's entries that `match`, taken out of the list under the lock,
+// to be restored or dropped after it's released. With `allThreads`, every
+// thread's (Explorer's taskbar and Start each have one UI thread).
+template <typename Match>
+std::list<Override> TakeOverrides(Match&& match, bool allThreads = false) {
+    std::list<Override> taken;
+    DWORD thread = GetCurrentThreadId();
+    std::lock_guard lock(g_overridesLock);
+    if (!g_overrides) return taken;
+    for (auto it = g_overrides->begin(); it != g_overrides->end();) {
+        auto next = std::next(it);
+        if ((allThreads || it->thread == thread) && match(*it)) {
+            taken.splice(taken.end(), *g_overrides, it);
+        }
+        it = next;
+    }
+    return taken;
+}
+
+// Entries for elements that are gone, dropped.
+void ForgetGoneOverrides() {
+    TakeOverrides([](Override const& o) { return !o.element.get(); });
 }
 
 // The original value back, still tracked.
@@ -1928,16 +1972,15 @@ void Restore(Override const& o) {
 
 // The original value back, no longer tracked.
 void Release(wux::FrameworkElement const& el, wux::DependencyProperty const& dp) {
-    g_overrides->remove_if([&](Override const& o) {
-        if (o.dp != dp || o.element.get() != el) return false;
-        Restore(o);
-        return true;
-    });
+    auto taken =
+        TakeOverrides([&](Override const& o) { return o.dp == dp && o.element.get() == el; });
+    for (auto const& o : taken) Restore(o);
 }
 
+// Every override back, in a process with one UI thread, from it.
 void RestoreOverrides() {
-    for (auto& o : *g_overrides) Restore(o);
-    g_overrides->clear();
+    auto taken = TakeOverrides([](Override const&) { return true; }, true);
+    for (auto const& o : taken) Restore(o);
 }
 
 // =============================================================================
@@ -8097,7 +8140,9 @@ float CardArrowRoom(float scale) {
 
 // What the pointer's over in the dock, as the last frame left it. The
 // keyboard's thread reads g_overDockIcon and g_overDockRect (the taskbar's
-// window): Ctrl+I is taken only while the pointer's still in there.
+// window): Ctrl+I is taken only while the pointer's still in there. It's
+// told each time the pointer gets onto an icon or off them all, as it watches
+// the keyboard only while it's on one (see InfoKeysThread).
 struct Hovered {
     winrt::weak_ref<wux::FrameworkElement> element;  // none for the Recycle Bin
     bool trash = false;
@@ -8107,17 +8152,19 @@ std::atomic<bool> g_overDockIcon = false;
 std::mutex g_overDockLock;
 RECT g_overDockRect{};
 
+void CheckInfoKeys();
+
 void SetOverDockIcon(wux::FrameworkElement const& el, bool trash, RECT const& window) {
     g_hovered = {el ? winrt::make_weak(el) : nullptr, trash};
     {
         std::lock_guard lock(g_overDockLock);
         g_overDockRect = window;
     }
-    g_overDockIcon = true;
+    if (!g_overDockIcon.exchange(true)) CheckInfoKeys();
 }
 
 void ClearOverDockIcon() {
-    g_overDockIcon = false;
+    if (g_overDockIcon.exchange(false)) CheckInfoKeys();
     g_hovered = {};
 }
 
@@ -8376,9 +8423,14 @@ void DrawInfoCard(POINT tip, float scale) {
 // ---- Ctrl+I ----
 
 HANDLE g_infoKeysThread = nullptr;
-DWORD g_infoKeysThreadId = 0;
+// Set once the thread's queue is there, so messages to it aren't lost.
+std::atomic<DWORD> g_infoKeysThreadId = 0;
+// To the keyboard's thread (a thread message, apart from the mod window's):
+// whether the pointer's on an icon may have changed.
+constexpr UINT kInfoKeysCheck = WM_APP + 10;
 // On the hook's thread: I's press was taken, so its repeats and release are too,
 // until a while after it's last seen, in case its release never comes.
+constexpr DWORD kInfoKeyHoldMs = 1500;
 bool g_infoKeyTaken = false;
 DWORD g_infoKeyLast = 0;
 
@@ -8403,7 +8455,7 @@ LRESULT CALLBACK InfoKeyProc(int code, WPARAM wParam, LPARAM lParam) {
         auto const& key = *(KBDLLHOOKSTRUCT const*)lParam;
         bool down = wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN;
         if (key.vkCode == 'I') {
-            if (g_infoKeyTaken && key.time - g_infoKeyLast < 1500) {
+            if (g_infoKeyTaken && key.time - g_infoKeyLast < kInfoKeyHoldMs) {
                 g_infoKeyLast = key.time;
                 if (!down) g_infoKeyTaken = false;
                 return 1;
@@ -8424,33 +8476,92 @@ LRESULT CALLBACK InfoKeyProc(int code, WPARAM wParam, LPARAM lParam) {
     return CallNextHookEx(nullptr, code, wParam, lParam);
 }
 
+// The keyboard is watched (a low-level hook, on this thread) only while the
+// pointer's on an icon in the dock, the only time Ctrl+I and Esc are acted on:
+// the hook's set as it gets onto one, and removed once it's been off them all
+// for kInfoKeysLingerMs, as it may only be crossing a gap between two. If I's
+// press was taken, the hook's also kept until its release (or kInfoKeyHoldMs),
+// so that doesn't reach the app either. A timer checks again meanwhile.
+constexpr DWORD kInfoKeysLingerMs = 500;
+
 DWORD WINAPI InfoKeysThread(void* ready) {
     MSG msg;
-    PeekMessage(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);  // its queue, for WM_QUIT
-    HHOOK hook = SetWindowsHookEx(WH_KEYBOARD_LL, InfoKeyProc, ModuleInstance(), 0);
-    DWORD error = hook ? 0 : GetLastError();
+    PeekMessage(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);  // its queue
     SetEvent((HANDLE)ready);
-    if (!hook) Wh_Log(L"Ctrl+I can't be watched for (%u): no info cards", error);
+    HHOOK hook = nullptr;
+    UINT_PTR timer = 0;
+    DWORD offSince = 0;
+    bool failed = false;
+    auto stopTimer = [&] {
+        if (timer) KillTimer(nullptr, timer);
+        timer = 0;
+    };
+    auto unhook = [&] {
+        stopTimer();
+        UnhookWindowsHookEx(hook);
+        hook = nullptr;
+        g_infoKeyTaken = false;
+    };
+    auto update = [&] {
+        bool watch = g_overDockIcon && !g_unloading;
+        if (watch || !hook) {
+            stopTimer();
+            if (watch && !hook) {
+                hook = SetWindowsHookEx(WH_KEYBOARD_LL, InfoKeyProc, ModuleInstance(), 0);
+                if (!hook && !std::exchange(failed, true)) {
+                    Wh_Log(L"Ctrl+I can't be watched for (%u): no info cards", GetLastError());
+                }
+            }
+            return;
+        }
+        DWORD now = GetTickCount();
+        if (!timer) {
+            offSince = now;
+            timer = SetTimer(nullptr, 0, 100, nullptr);
+            if (!timer) unhook();  // nothing to check again with
+            return;
+        }
+        bool holding = g_infoKeyTaken && now - g_infoKeyLast < kInfoKeyHoldMs;
+        if (now - offSince >= kInfoKeysLingerMs && !holding) unhook();
+    };
     while (GetMessage(&msg, nullptr, 0, 0) > 0) {
+        if (msg.message == kInfoKeysCheck ||
+            (msg.message == WM_TIMER && timer && msg.wParam == timer)) {
+            update();
+        }
     }
+    stopTimer();
     if (hook) UnhookWindowsHookEx(hook);
     return 0;
 }
 
+// Whether the pointer's on an icon may have changed: the keyboard's thread
+// checks.
+void CheckInfoKeys() {
+    if (DWORD thread = g_infoKeysThreadId) PostThreadMessage(thread, kInfoKeysCheck, 0, 0);
+}
+
 // Once the taskbar's found: only the Explorer process that runs it listens.
+// The thread checks once it's ready, in case the pointer's on an icon already.
 void StartInfoKeys() {
     if (g_infoKeysThread || g_unloading) return;
     HANDLE ready = CreateEvent(nullptr, TRUE, FALSE, nullptr);
     if (!ready) return;
-    g_infoKeysThread = CreateThread(nullptr, 0, InfoKeysThread, ready, 0, &g_infoKeysThreadId);
-    if (g_infoKeysThread) WaitForSingleObject(ready, INFINITE);
+    DWORD thread = 0;
+    g_infoKeysThread = CreateThread(nullptr, 0, InfoKeysThread, ready, 0, &thread);
+    if (g_infoKeysThread) {
+        WaitForSingleObject(ready, INFINITE);
+        g_infoKeysThreadId = thread;
+        CheckInfoKeys();
+    }
     CloseHandle(ready);
 }
 
 // Before unloading, as the thread runs the mod's code.
 void StopInfoKeys() {
     if (!g_infoKeysThread) return;
-    PostThreadMessage(g_infoKeysThreadId, WM_QUIT, 0, 0);
+    DWORD thread = g_infoKeysThreadId.exchange(0);
+    PostThreadMessage(thread, WM_QUIT, 0, 0);
     WaitForSingleObject(g_infoKeysThread, INFINITE);
     CloseHandle(g_infoKeysThread);
     g_infoKeysThread = nullptr;
@@ -8606,6 +8717,11 @@ constexpr GUID kCropId = {  // CLSID_D2D1Crop
     0xe23f7110, 0x0e9a, 0x4324, {0xaf, 0x47, 0x6a, 0x2c, 0x0c, 0x46, 0xf3, 0x5b}};
 constexpr GUID kBorderId = {  // CLSID_D2D1Border
     0x2a2d49c0, 0x4acf, 0x43c7, {0x8c, 0x6a, 0x7c, 0x4a, 0x27, 0x87, 0x4d, 0x27}};
+constexpr GUID kGammaTransferId = {  // CLSID_D2D1GammaTransfer
+    0x409444c4, 0xc419, 0x41a0, {0xb0, 0xc1, 0x8c, 0xd0, 0xc0, 0xa1, 0x8e, 0x42}};
+
+// Every effect's D2D1_PROPERTY_PRECISION, and D2D1_BUFFER_PRECISION_32BPC_FLOAT.
+constexpr UINT32 kEffectPrecision = 0x80000007, k32BitFloat = 5;
 
 constexpr DWORD kExcludeFromCapture = 0x11;  // WDA_EXCLUDEFROMCAPTURE
 constexpr UINT kGlassTickMs = 50;            // upkeep: new pictures are drawn as they come
@@ -8709,6 +8825,27 @@ winrt::com_ptr<ID2D1Image> ColorScale(ID2D1DeviceContext* ctx, ID2D1Image* input
     return EffectOutput(effect.get());
 }
 
+// An HDR screen's picture, in scRGB (linear light, 1 being 80 nits), as an SDR
+// one in sRGB, `white` (SDR white, in scRGB) becoming 1: scaled and held within
+// 0 to 1 (HDR highlights and colors past sRGB's clipped), then given sRGB's
+// curve. Only its power part, which below linear 0.3% runs a hair darker than
+// sRGB's straight foot (the darkest couple of 8-bit levels go to black).
+winrt::com_ptr<ID2D1Image> FromScRgb(ID2D1DeviceContext* ctx, ID2D1Image* input, float white,
+                                     std::vector<winrt::com_ptr<ID2D1Effect>>& keep) {
+    auto linear = ColorScale(ctx, input, 1 / std::max(white, 0.1f), 0, true, keep);
+    // Linear light at full precision: 8 bits are far too coarse in its darks.
+    SetEffectValue(keep.back().get(), kEffectPrecision, k32BitFloat);
+    auto& curve = keep.emplace_back(GlassEffect(ctx, kGammaTransferId, linear.get()));
+    for (UINT32 channel = 0; channel < 3; channel++) {  // red, green, blue
+        SetEffectValue(curve.get(), channel * 4 + 0, 1.055f);      // amplitude
+        SetEffectValue(curve.get(), channel * 4 + 1, 1 / 2.4f);    // exponent
+        SetEffectValue(curve.get(), channel * 4 + 2, -0.055f);     // offset
+    }
+    SetEffectValue(curve.get(), 15, (BOOL)TRUE);  // alpha left alone
+    SetEffectValue(curve.get(), 16, (BOOL)TRUE);  // clamped to 0 to 1
+    return EffectOutput(curve.get());
+}
+
 // A function from a system DLL, looked up as the mod's headers or libraries
 // may lack it. The DLL is one the mod imports, so it's already loaded and no
 // reference is added; failing that, it's loaded from System32 only.
@@ -8759,6 +8896,7 @@ struct CaptureWorker {
     enum State { Running, Lost, Failed };
     std::atomic<State> state = Running;  // Lost: started again shortly
     HRESULT error = S_OK;                // when Failed
+    HMONITOR monitor = nullptr;
     std::atomic<bool> stop = false;
     std::atomic<uint64_t> copied = 0;  // pictures copied into the strip
 };
@@ -8806,6 +8944,9 @@ struct GlassCapture {
     bool unsupported = false;               // never captured: the dock keeps the blur
     bool loggedFailure = false;
     ULONGLONG retryAt = 0;
+    int failures = 0;              // of this screen's capture or drawing (CaptureFailed)
+    ULONGLONG failedUntil = 0;     // its docks frosted till then, then it's tried again
+    bool loggedHdr = false;
 };
 
 [[clang::no_destroy]] GlassDevice g_glassDevice;
@@ -8849,6 +8990,81 @@ winrt::com_ptr<IDXGIAdapter1> AdapterFor(HMONITOR monitor) {
         }
     }
     return nullptr;
+}
+
+// Where SDR white is on `monitor`'s screen, in scRGB (1 being 80 nits): its
+// "SDR content brightness", with HDR on. 1 if Windows can't say.
+float SdrWhite(HMONITOR monitor) {
+    MONITORINFOEXW info{};
+    info.cbSize = sizeof(info);
+    if (!GetMonitorInfoW(monitor, &info)) return 1;
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths;
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes;
+    LONG result = ERROR_INSUFFICIENT_BUFFER;
+    for (int tries = 0; result == ERROR_INSUFFICIENT_BUFFER && tries < 3; tries++) {
+        UINT32 pathCount = 0, modeCount = 0;
+        if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount) !=
+            ERROR_SUCCESS) {
+            return 1;
+        }
+        paths.resize(pathCount);
+        modes.resize(modeCount);
+        result = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount, paths.data(), &modeCount,
+                                    modes.data(), nullptr);
+        paths.resize(pathCount);
+    }
+    if (result != ERROR_SUCCESS) return 1;
+    for (auto const& path : paths) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME source{};
+        source.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        source.header.size = sizeof(source);
+        source.header.adapterId = path.sourceInfo.adapterId;
+        source.header.id = path.sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS ||
+            _wcsicmp(source.viewGdiDeviceName, info.szDevice)) {
+            continue;
+        }
+        // DISPLAYCONFIG_SDR_WHITE_LEVEL, which older headers lack: in
+        // thousandths of 80 nits.
+        struct {
+            DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+            ULONG level;
+        } white{};
+        white.header.type = (DISPLAYCONFIG_DEVICE_INFO_TYPE)11;  // ..._GET_SDR_WHITE_LEVEL
+        white.header.size = sizeof(white);
+        white.header.adapterId = path.targetInfo.adapterId;
+        white.header.id = path.targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&white.header) == ERROR_SUCCESS && white.level > 0) {
+            return white.level / 1000.0f;
+        }
+        return 1;
+    }
+    return 1;
+}
+
+// Whether HDR's on for `output`'s screen.
+bool IsHdrOutput(winrt::com_ptr<IDXGIOutput> const& output) {
+    auto output6 = output.try_as<IDXGIOutput6>();
+    DXGI_OUTPUT_DESC1 desc;
+    return output6 && SUCCEEDED(output6->GetDesc1(&desc)) &&
+           desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+}
+
+// Desktop Duplication the newer way: the pictures come in one of `formats`, as
+// they are if they're in one, or else made so by Windows. The thread is made
+// aware of each screen's DPI for it, as it can need.
+HRESULT DuplicateOutputIn(winrt::com_ptr<IDXGIOutput> const& output, ID3D11Device* device,
+                          std::span<DXGI_FORMAT const> formats,
+                          winrt::com_ptr<IDXGIOutputDuplication>& duplication) {
+    auto output5 = output.try_as<IDXGIOutput5>();
+    if (!output5) return E_NOINTERFACE;
+    DPI_AWARENESS_CONTEXT before =
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    duplication = nullptr;
+    HRESULT hr = output5->DuplicateOutput1(device, 0, (UINT)formats.size(), formats.data(),
+                                           duplication.put());
+    if (before) SetThreadDpiAwarenessContext(before);
+    return hr;
 }
 
 // Direct2D on the graphics card of the first dock's screen.
@@ -8971,6 +9187,109 @@ void RequestGlassTick() {
     }
 }
 
+// An HDR screen's pictures, brought into the strip on the capture's thread and
+// device: they come in scRGB, and are drawn in as SDR (FromScRgb), so the
+// strip is always SDR, however each picture came.
+struct HdrToStrip {
+    winrt::com_ptr<ID2D1DeviceContext> ctx;   // drawing into the strip
+    winrt::com_ptr<ID3D11Texture2D> scratch;  // the strip's part of a picture, as it came
+    winrt::com_ptr<ID2D1Bitmap1> scratchBitmap;
+    std::vector<winrt::com_ptr<ID2D1Effect>> effects;
+    winrt::com_ptr<ID2D1Image> converted;  // the scratch, made SDR
+    float convertedWhite = 0;              // at this SDR white
+    float white = 0;                       // SDR white, in scRGB; 0 till asked
+    ULONGLONG whiteAt = 0;                 // when it was last asked
+};
+
+std::atomic<int> g_loggedSdrWhite = 0;  // in nits
+
+// Where SDR white is on `w`'s screen, asked every two seconds, as it can be
+// moved at any time ("SDR content brightness"). Whether it moved.
+bool UpdateSdrWhite(CaptureWorker& w, HdrToStrip& h) {
+    ULONGLONG now = GetTickCount64();
+    if (h.white > 0 && now - h.whiteAt < 2000) return false;
+    h.whiteAt = now;
+    float white = SdrWhite(w.monitor);
+    if (white == h.white) return false;
+    h.white = white;
+    int nits = (int)std::lround(white * 80);
+    if (g_loggedSdrWhite.exchange(nits) != nits) {
+        Wh_Log(L"Liquid Glass: an HDR screen's SDR white is at %d nits", nits);
+    }
+    return true;
+}
+
+// Draws `pieces` (on the desktop) of `frame`, an scRGB picture of the screen,
+// into the strip, as SDR. The strip's keyed mutex is held.
+void DrawHdrPieces(CaptureWorker& w, HdrToStrip& h, ID3D11Texture2D* frame,
+                   std::span<RECT const> pieces) {
+    RECT const& s = w.stripRect;
+    if (!h.ctx) {
+        using CreateD2D_t =
+            HRESULT(WINAPI*)(IDXGIDevice*, const D2D1_CREATION_PROPERTIES*, ID2D1Device**);
+        D2D1_CREATION_PROPERTIES creation{D2D1_THREADING_MODE_SINGLE_THREADED,
+                                          D2D1_DEBUG_LEVEL_NONE,
+                                          D2D1_DEVICE_CONTEXT_OPTIONS_NONE};
+        winrt::com_ptr<ID2D1Device> device;
+        winrt::check_hresult(LoadSystemFunction<CreateD2D_t>(L"d2d1.dll", "D2D1CreateDevice")(
+            w.device.as<IDXGIDevice>().get(), &creation, device.put()));
+        winrt::com_ptr<ID2D1DeviceContext> ctx;
+        winrt::check_hresult(
+            device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, ctx.put()));
+        D2D1_BITMAP_PROPERTIES1 targetProps{
+            {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED}, 96, 96,
+            (D2D1_BITMAP_OPTIONS)(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW),
+            nullptr};
+        winrt::com_ptr<ID2D1Bitmap1> target;
+        winrt::check_hresult(ctx->CreateBitmapFromDxgiSurface(w.strip.as<IDXGISurface>().get(),
+                                                              &targetProps, target.put()));
+        ctx->SetTarget(target.get());
+
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = s.right - s.left;
+        desc.Height = s.bottom - s.top;
+        desc.MipLevels = desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        desc.SampleDesc.Count = 1;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        winrt::check_hresult(w.device->CreateTexture2D(&desc, nullptr, h.scratch.put()));
+        D2D1_BITMAP_PROPERTIES1 sourceProps{
+            {DXGI_FORMAT_R16G16B16A16_FLOAT, D2D1_ALPHA_MODE_IGNORE}, 96, 96,
+            D2D1_BITMAP_OPTIONS_NONE, nullptr};
+        winrt::check_hresult(ctx->CreateBitmapFromDxgiSurface(
+            h.scratch.as<IDXGISurface>().get(), &sourceProps, h.scratchBitmap.put()));
+        h.ctx = ctx;
+        static std::atomic<bool> logged = false;
+        if (!logged.exchange(true)) {
+            Wh_Log(L"Liquid Glass: a dock's screen is HDR: its pictures are brought back to SDR "
+                   L"to bend them");
+        }
+    }
+    UpdateSdrWhite(w, h);
+    if (!h.converted || h.convertedWhite != h.white) {
+        h.effects.clear();
+        h.converted = FromScRgb(h.ctx.get(), h.scratchBitmap.get(), h.white, h.effects);
+        h.convertedWhite = h.white;
+    }
+    D3D11_BOX box{(UINT)(s.left - w.screen.left), (UINT)(s.top - w.screen.top), 0,
+                  (UINT)(s.right - w.screen.left), (UINT)(s.bottom - w.screen.top), 1};
+    w.context->CopySubresourceRegion(h.scratch.get(), 0, 0, 0, 0, frame, 0, &box);
+    h.ctx->BeginDraw();
+    for (RECT r : pieces) {
+        if (r.right <= r.left || r.bottom <= r.top) continue;
+        OffsetRect(&r, -s.left, -s.top);  // in the strip, as in the scratch
+        D2D1_RECT_F rect{(float)r.left, (float)r.top, (float)r.right, (float)r.bottom};
+        // Clipped to it, as drawing with SOURCE_COPY clears all the way to the
+        // clip.
+        h.ctx->PushAxisAlignedClip(&rect, D2D1_ANTIALIAS_MODE_ALIASED);
+        D2D1_POINT_2F at{rect.left, rect.top};
+        h.ctx->DrawImage(h.converted.get(), &at, &rect, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                         D2D1_COMPOSITE_MODE_SOURCE_COPY);
+        h.ctx->PopAxisAlignedClip();
+    }
+    winrt::check_hresult(h.ctx->EndDraw());
+}
+
 // A capture's thread. It sleeps until Windows has a new picture of the screen,
 // copies the bottom out of it if that changed (and the first picture always,
 // as it can be marked as the pointer's alone on a quiet screen), and has the
@@ -8980,19 +9299,28 @@ void RequestGlassTick() {
 // Where the pointer is, now or at the last copy (the picture is from between
 // the two), isn't copied after the first picture: the strip keeps what was
 // there before the pointer came, so the glass never shows the pointer.
+//
+// Each picture comes in SDR or, from an HDR screen, in scRGB, which is drawn
+// in as SDR (DrawHdrPieces): Windows can mix the two on one screen.
 DWORD WINAPI CaptureThread(void* param) {
     auto& w = *(CaptureWorker*)param;
     bool first = true;
     bool filled = false;  // the strip has a whole picture in it
     bool missed = false;  // a change not copied, the strip being busy
+    bool sawSdr = false, sawHdr = false;
     RECT pointerBefore{};
     std::vector<BYTE> buffer;
+    HdrToStrip hdr;
     try {
         while (!w.stop) {
             DXGI_OUTDUPL_FRAME_INFO info{};
             winrt::com_ptr<IDXGIResource> resource;
             HRESULT hr = w.duplication->AcquireNextFrame(kCaptureWaitMs, &info, resource.put());
-            if (hr == DXGI_ERROR_WAIT_TIMEOUT) continue;
+            if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
+                // SDR white moved on a quiet HDR screen: from the next picture.
+                if (hdr.ctx && UpdateSdrWhite(w, hdr)) missed = true;
+                continue;
+            }
             if (FAILED(hr)) {  // lost, as when a UAC prompt shows
                 w.state = CaptureWorker::Lost;
                 break;
@@ -9007,10 +9335,27 @@ DWORD WINAPI CaptureThread(void* param) {
                          ChangedNear(w.duplication.get(), w.screen, info, w.stripRect, buffer));
             if (!keep || w.stop) continue;
             auto texture = resource.as<ID3D11Texture2D>();
-            D3D11_TEXTURE2D_DESC desc, stripDesc;
+            D3D11_TEXTURE2D_DESC desc;
             texture->GetDesc(&desc);
-            w.strip->GetDesc(&stripDesc);
-            if (desc.Format != stripDesc.Format) winrt::throw_hresult(DXGI_ERROR_UNSUPPORTED);
+            bool isHdr = desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+            if (!isHdr && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
+                // One it can't draw from: skipped.
+                static std::atomic<bool> logged = false;
+                if (!logged.exchange(true)) {
+                    Wh_Log(L"Liquid Glass: skipping the screen's pictures in format %d",
+                           (int)desc.Format);
+                }
+                missed = true;
+                continue;
+            }
+            (isHdr ? sawHdr : sawSdr) = true;
+            if (sawHdr && sawSdr) {
+                static std::atomic<bool> logged = false;
+                if (!logged.exchange(true)) {
+                    Wh_Log(L"Liquid Glass: an HDR screen's pictures come both in HDR and in SDR: "
+                           L"both are used");
+                }
+            }
 
             HRESULT sync = w.stripLock->AcquireSync(0, kCaptureWaitMs);
             if (sync == (HRESULT)WAIT_TIMEOUT) {
@@ -9022,29 +9367,42 @@ DWORD WINAPI CaptureThread(void* param) {
                 break;
             }
             RECT const& s = w.stripRect;
-            auto copy = [&](RECT r) {
-                if (r.right <= r.left || r.bottom <= r.top) return;
-                D3D11_BOX box{(UINT)(r.left - w.screen.left), (UINT)(r.top - w.screen.top), 0,
-                              (UINT)(r.right - w.screen.left), (UINT)(r.bottom - w.screen.top),
-                              1};
-                w.context->CopySubresourceRegion(w.strip.get(), 0, (UINT)(r.left - s.left),
-                                                 (UINT)(r.top - s.top), 0, texture.get(), 0,
-                                                 &box);
-            };
             RECT pointerNow = PointerRect();
             RECT pointer, hole;
             UnionRect(&pointer, &pointerNow, &pointerBefore);
             pointerBefore = pointerNow;
-            if (!filled || !IntersectRect(&hole, &pointer, &s)) {
-                copy(s);
-                filled = true;
-            } else {
-                copy({s.left, s.top, s.right, hole.top});
-                copy({s.left, hole.bottom, s.right, s.bottom});
-                copy({s.left, hole.top, hole.left, hole.bottom});
-                copy({hole.right, hole.top, s.right, hole.bottom});
+            std::array<RECT, 4> pieces{s};
+            size_t count = 1;
+            if (filled && IntersectRect(&hole, &pointer, &s)) {
+                pieces = {RECT{s.left, s.top, s.right, hole.top},
+                          RECT{s.left, hole.bottom, s.right, s.bottom},
+                          RECT{s.left, hole.top, hole.left, hole.bottom},
+                          RECT{hole.right, hole.top, s.right, hole.bottom}};
+                count = 4;
             }
-            w.stripLock->ReleaseSync(0);
+            filled = true;
+            {
+                struct Unlock {
+                    IDXGIKeyedMutex* lock;
+                    ~Unlock() { lock->ReleaseSync(0); }
+                } unlock{w.stripLock.get()};
+                if (isHdr) {
+                    DrawHdrPieces(w, hdr, texture.get(),
+                                  std::span<RECT const>(pieces.data(), count));
+                } else {
+                    for (size_t i = 0; i < count; i++) {
+                        RECT const& r = pieces[i];
+                        if (r.right <= r.left || r.bottom <= r.top) continue;
+                        D3D11_BOX box{(UINT)(r.left - w.screen.left),
+                                      (UINT)(r.top - w.screen.top), 0,
+                                      (UINT)(r.right - w.screen.left),
+                                      (UINT)(r.bottom - w.screen.top), 1};
+                        w.context->CopySubresourceRegion(w.strip.get(), 0, (UINT)(r.left - s.left),
+                                                         (UINT)(r.top - s.top), 0, texture.get(),
+                                                         0, &box);
+                    }
+                }
+            }
             w.copied++;
             if (g_glassWatching) RequestGlassTick();
         }
@@ -9052,6 +9410,7 @@ DWORD WINAPI CaptureThread(void* param) {
         w.error = winrt::to_hresult();
         w.state = CaptureWorker::Failed;
     }
+    hdr = HdrToStrip{};
     w.stripLock = nullptr;
     w.strip = nullptr;
     w.duplication = nullptr;
@@ -9071,11 +9430,38 @@ bool StartCapture(GlassCapture& c) {
         DXGI_OUTPUT_DESC desc;
         if (FAILED(output->GetDesc(&desc)) || desc.Monitor != c.monitor) continue;
         auto w = std::make_shared<CaptureWorker>();
-        winrt::check_hresult(D3D11CreateDevice(adapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0,
-                                               nullptr, 0, D3D11_SDK_VERSION, w->device.put(),
-                                               nullptr, w->context.put()));
-        HRESULT hr = output.as<IDXGIOutput1>()->DuplicateOutput(w->device.get(),
-                                                                w->duplication.put());
+        w->monitor = c.monitor;
+        // With BGRA support, for Direct2D to bring HDR pictures back to SDR.
+        winrt::check_hresult(D3D11CreateDevice(adapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                                               D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
+                                               D3D11_SDK_VERSION, w->device.put(), nullptr,
+                                               w->context.put()));
+        // An HDR screen is asked for its pictures as they are, in scRGB. The
+        // older way, Windows makes SDR ones of them itself, not always, and
+        // with colors that can be off.
+        bool hdr = IsHdrOutput(output);
+        HRESULT hr = E_FAIL;
+        if (hdr) {
+            const DXGI_FORMAT formats[] = {DXGI_FORMAT_R16G16B16A16_FLOAT};
+            hr = DuplicateOutputIn(output, w->device.get(), formats, w->duplication);
+            if (FAILED(hr) && !std::exchange(c.loggedHdr, true)) {
+                Wh_Log(L"Liquid Glass: a dock's screen is HDR, but Windows won't hand over its "
+                       L"HDR pictures (0x%08X): captured the older way, its colors may be a "
+                       L"little off",
+                       hr);
+            }
+        }
+        if (FAILED(hr)) {
+            w->duplication = nullptr;
+            hr = output.as<IDXGIOutput1>()->DuplicateOutput(w->device.get(),
+                                                            w->duplication.put());
+        }
+        // Some PCs only let a screen be captured the newer way.
+        if (FAILED(hr) && !hdr) {
+            const DXGI_FORMAT formats[] = {DXGI_FORMAT_B8G8R8A8_UNORM,
+                                           DXGI_FORMAT_R16G16B16A16_FLOAT};
+            hr = DuplicateOutputIn(output, w->device.get(), formats, w->duplication);
+        }
         if (FAILED(hr)) {
             if (!std::exchange(c.loggedFailure, true)) {
                 Wh_Log(L"Liquid Glass: can't capture the screen (0x%08X): frosted glass until it "
@@ -9096,8 +9482,8 @@ bool StartCapture(GlassCapture& c) {
         c.screen = w->screen = desc.DesktopCoordinates;
         RECT strip = w->stripRect = StripRect(c);
 
-        // The strip, shared with the drawing's device. Desktop Duplication's
-        // pictures always come in this format.
+        // The strip, shared with the drawing's device. Always SDR: an HDR
+        // screen's pictures are made so as they're copied in (CaptureThread).
         D3D11_TEXTURE2D_DESC stripDesc{};
         stripDesc.Width = strip.right - strip.left;
         stripDesc.Height = strip.bottom - strip.top;
@@ -9134,9 +9520,28 @@ bool StartCapture(GlassCapture& c) {
     return false;
 }
 
+// Capturing `c`'s screen, or drawing its glass, failed: its docks have the
+// frosted glass while it's tried again in a while, and from then on if it
+// keeps failing (until the settings are next saved). The other screens keep
+// their glass.
+void CaptureFailed(GlassCapture& c, PCWSTR what, HRESULT error) {
+    c.worker.Stop();
+    c.strip = nullptr;
+    if (++c.failures >= kGlassMaxFailures) {
+        c.unsupported = true;
+        Wh_Log(L"Liquid Glass: %s failed (0x%08X), %d times: frosted glass on that screen until "
+               L"the settings are next saved",
+               what, error, c.failures);
+        return;
+    }
+    Wh_Log(L"Liquid Glass: %s failed (0x%08X): frosted glass on that screen for now", what, error);
+    c.failedUntil = c.retryAt = GetTickCount64() + kCaptureRetryMs;
+}
+
 // The capture thread's newest picture of the screen's bottom copied into `c`,
 // if there's one not yet taken: whether there was. Starts over shortly if the
-// thread lost the screen; throws if it failed.
+// thread lost the screen (as when HDR is turned on or off); frosted glass on
+// that screen for a while if it failed.
 bool TakeStrip(GlassCapture& c) {
     auto& t = c.worker;
     if (!t) return false;
@@ -9146,11 +9551,9 @@ bool TakeStrip(GlassCapture& c) {
             t.Stop();
             c.retryAt = GetTickCount64() + 500;
             return false;
-        case CaptureWorker::Failed: {
-            HRESULT error = w.error;
-            t.Stop();
-            winrt::throw_hresult(FAILED(error) ? error : E_FAIL);
-        }
+        case CaptureWorker::Failed:
+            CaptureFailed(c, L"Capturing the screen", FAILED(w.error) ? w.error : E_FAIL);
+            return false;
         default:
             break;
     }
@@ -9255,7 +9658,7 @@ GlassCapture* CaptureFor(HWND window, GlassPlate& g, ULONGLONG now) {
         c->stripWant = StripNeed(dpiY / 96.0f);
     }
     c->used = true;
-    if (c->unsupported) return nullptr;
+    if (c->unsupported || now < c->failedUntil) return nullptr;
     if (g_glassFrozen) return c;  // the last picture, kept
     // Never while its taskbar might be in the picture.
     DWORD affinity = 0;
@@ -9276,7 +9679,14 @@ GlassCapture* CaptureFor(HWND window, GlassPlate& g, ULONGLONG now) {
     if (!c->worker && now >= c->retryAt && now >= g_glassExcludedAt + kCaptureSettleMs &&
         now >= g_glassRetryAt) {
         EnsureGlassDevice(monitor);
-        if (!StartCapture(*c)) c->retryAt = now + kCaptureRetryMs;
+        bool started = false;
+        try {
+            started = StartCapture(*c);
+        } catch (...) {
+            CaptureFailed(*c, L"Starting to capture the screen", winrt::to_hresult());
+            return nullptr;
+        }
+        if (!started) c->retryAt = now + kCaptureRetryMs;
     }
     return c;
 }
@@ -9565,8 +9975,7 @@ bool DrawGlass(Surface& s, GlassPlate& g, GlassSpot const& spot, GlassCapture& c
         auto& displace = keep.emplace_back(
             GlassEffect(ctx.get(), kDisplacementMapId, EffectOutput(border.get()).get()));
         // Full precision, so the offsets aren't rounded to 8 bits.
-        constexpr UINT32 kPrecision = 0x80000007, k32BitFloat = 5;
-        SetEffectValue(displace.get(), kPrecision, k32BitFloat);
+        SetEffectValue(displace.get(), kEffectPrecision, k32BitFloat);
         displace->SetInput(1, g.map.get(), TRUE);
         SetEffectValue(displace.get(), 0, g.mapScale);  // scale
         SetEffectValue(displace.get(), 1, (UINT32)0);   // across from red
@@ -9626,14 +10035,27 @@ bool DrawGlass(Surface& s, GlassPlate& g, GlassSpot const& spot, GlassCapture& c
     return true;
 }
 
-// Whether it was drawn without an error (drawn at all or not).
+// The graphics card's gone (a driver update, a sleep): everything's made again.
+bool GlassDeviceLost(HRESULT hr) {
+    return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET ||
+           hr == DXGI_ERROR_DEVICE_HUNG || hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR ||
+           hr == (HRESULT)0x8899000C;  // D2DERR_RECREATE_TARGET
+}
+
+// Whether it went without an error that calls for starting everything over
+// (drawn at all or not). Any other error is its screen's alone (CaptureFailed).
 bool DrawGlassSafely(Surface& s, GlassPlate& g, GlassSpot const& spot, GlassCapture& c) {
     try {
         DrawGlass(s, g, spot, c);
         return true;
     } catch (...) {
-        Wh_Log(L"Liquid Glass: drawing failed (0x%08X): frosted glass for now", winrt::to_hresult());
-        return false;
+        HRESULT hr = winrt::to_hresult();
+        if (GlassDeviceLost(hr)) {
+            Wh_Log(L"Liquid Glass: drawing failed (0x%08X): frosted glass for now", hr);
+            return false;
+        }
+        CaptureFailed(c, L"Drawing the glass", hr);
+        return true;
     }
 }
 
@@ -11352,7 +11774,7 @@ void ScanTray(wux::FrameworkElement const& frame) {
 void ScanTaskbars() {
     std::erase_if(g_frames, [](auto& f) { return !f.get(); });
     g_buttons->remove_if([](Button const& b) { return !b.element.get(); });
-    g_overrides->remove_if([](Override const& o) { return !o.element.get(); });
+    ForgetGoneOverrides();
     ForgetGoneIndicators();
 
     for (auto& f : g_frames) {
@@ -11786,6 +12208,7 @@ void ResetAll() {
     g_buttons.reset();
     g_plates.reset();
     g_indicators.reset();
+    std::lock_guard lock(g_overridesLock);
     g_overrides.reset();
 }
 
@@ -13949,7 +14372,7 @@ void PlaceStart() {
     auto window = wux::Window::Current();
     auto content = window ? window.Content().try_as<wux::FrameworkElement>() : nullptr;
     if (!content) return;
-    g_overrides->remove_if([](Override const& o) { return !o.element.get(); });
+    ForgetGoneOverrides();
     StripShadows(content);
     auto type = winrt::get_class_name(content);
     if (type == L"StartMenu.StartBlendedFlexFrame") {
@@ -14166,11 +14589,13 @@ TaskbarEdge WINAPI GetCurrentTaskbarEdge_Hook(void* pThis, TaskbarEdge edge) {
 std::atomic<bool> g_startMenuDllHooked = false;
 
 bool HookStartMenuDll(HMODULE module) {
-    WindhawkUtils::SYMBOL_HOOK hooks[] = {
+    WindhawkUtils::SYMBOL_HOOK startMenuDllHooks[] = {
         {{LR"(private: enum winrt::StartMenu::implementation::DockedAnimationTypes::TaskbarEdge __cdecl winrt::StartMenu::implementation::StartBlendedFlexFrame::GetCurrentTaskbarEdge(enum winrt::StartMenu::implementation::DockedAnimationTypes::TaskbarEdge))"},
          &GetCurrentTaskbarEdge_Original, GetCurrentTaskbarEdge_Hook},
     };
-    if (WindhawkUtils::HookSymbols(module, hooks, ARRAYSIZE(hooks))) return true;
+    if (WindhawkUtils::HookSymbols(module, startMenuDllHooks, ARRAYSIZE(startMenuDllHooks))) {
+        return true;
+    }
     Wh_Log(L"Not hooked, so Start uses the taskbar edge Windows gives it");
     return false;
 }
@@ -14335,15 +14760,12 @@ void UnwatchTrayFocus() {
     t_trayRoot = nullptr;
 }
 
-// Overrides made on this thread back, as XAML objects belong to theirs.
+// Overrides made on this thread back, as XAML objects belong to theirs. Taken
+// out of the list under its lock, and restored after: another menu's thread
+// may be using the list meanwhile.
 void RestoreOverridesHere() {
-    g_overrides->remove_if([](Override const& o) {
-        auto el = o.element.get();
-        bool here = true;
-        Try([&] { here = !el || el.Dispatcher().HasThreadAccess(); });
-        if (here) Restore(o);
-        return here;
-    });
+    auto taken = TakeOverrides([](Override const&) { return true; });
+    for (auto const& o : taken) Restore(o);
 }
 
 UINT StripMessage() {
