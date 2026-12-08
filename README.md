@@ -1,3 +1,5 @@
+Quick Announcement: I am currently studying and will get to a bunch of issues in a couple weeks during winter break. I still care about this mod and the people using it, just don't have much time right now. If you send an issue then please include debug logs, your settings in textual mode, your display resolution, color space, display scale, images, videos, and any other relevant information. It is SUPER helpful to me. The absolute BEST think you can do, is pay for Claude OPUS 5.5, send the entire mod to OPUS and work with OPUS to fix your issue. Keep in mind that my mod is completely free and was initially intended just to be a fun project for myself, I don't even ask for donations, I just like building interesting stuff.
+
 # MacOS Style Dock
 
 Turns the Windows 11 taskbar into a macOS-style dock: frosted glass (or real
