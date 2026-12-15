@@ -63,12 +63,12 @@ at "System type".
 | Windows 11, version 25H2 or 24H2 | Yes |
 | Windows 11, version 23H2 or older | Not supported; Microsoft no longer updates them |
 | Windows 10 | No |
-| Windows Insider builds | Not supported; some have a newer taskbar the dock can't restyle |
+| Windows Insider builds (Dev, Beta, Canary) and 26H2 | Yes, detected on their own (see "Insider builds" below) |
 | x64 (Intel or AMD) | Yes |
 | ARM64 (like Snapdragon) | Should work, but not yet tested |
 | Taskbar at the bottom | Yes |
-| Taskbar at the top or a side | No |
-| "Small taskbar buttons" turned on | No |
+| Taskbar at the top or a side | No; on Windows that can move it, the dock steps aside until it's back at the bottom |
+| "Small taskbar buttons", or the taskbar's size set to small | Yes; the dock uses the regular size instead |
 | Several monitors | Yes, each taskbar becomes its own dock |
 | ExplorerPatcher, StartAllBack or another Windows 10-style taskbar | No, the dock restyles Windows 11's own taskbar |
 | Other taskbar mods turned on | Turn them off first (see below) |
@@ -90,6 +90,40 @@ at "System type".
   "Mac Island & Dock", "Multirow taskbar for Windows 11", "Start button
   always on the left" or "Disable Taskbar Thumbnails".
 - **Smart App Control** blocks this mod, as it does all Windhawk mods.
+
+## Insider builds
+
+Windows Insider builds, and Windows 11 26H2, can come with a newer taskbar:
+one that can be moved to any edge of the screen, has its own size setting,
+and is built differently inside. The dock finds out which Windows it's on by
+itself, as it starts, and logs what it found (the build, the Insider channel,
+the taskbar's versions and whether it can be moved). When it finds an Insider
+build or the newer taskbar, it turns on "Insider Build Support":
+
+- The dock's height applies whatever size the taskbar asks for, and a taskbar
+  set to its small size is shown at the regular one, which the dock needs.
+- The taskbar's frame is found even when a new build moves it around, and
+  stretched to the dock's height.
+- The taskbar's layout is checked as it goes, and each new kind of item on it
+  is logged, so a bug report shows what changed.
+
+"Taskbar Safety Net" (on by default, on every build) makes sure a Windows the
+dock wasn't made for never leaves you without a taskbar. Each part goes back
+to Windows on its own, and the log says why:
+
+- **If Windows hides the taskbar anyway** while the dock keeps it shown (with
+  its auto-hide trick), within a few seconds the dock stops, and Windows'
+  own auto-hide setting is put back. It remembers this for your build until
+  you next save the mod's settings, so it doesn't happen at every sign-in.
+- **If the taskbar is on the top or a side**, the dock leaves it to Windows,
+  at its normal size, and takes it back once it's at the bottom again.
+- **If the taskbar's frame doesn't fill its window** (Insider builds only),
+  the dock fits it again, and if that doesn't take, stops trimming the
+  window to the dock, so whatever the taskbar shows stays visible.
+
+Both are under "Compatibility" in the settings. "Insider Build Support" can
+also be set to Always On, or Off. If something looks wrong on an Insider
+build, please send the mod's log: its first lines say what the dock found.
 
 ## Getting started
 
@@ -359,6 +393,8 @@ apply right away.
 - **Hot Corners:** what each bottom corner does.
 - **Additional Settings:** the Mac border's glow (its direction, spread,
   opacity and color) and the tooltips' color.
+- **Compatibility:** Insider Build Support (detected by itself, or always on
+  or off) and the Taskbar Safety Net (see "Insider builds").
 
 ## Troubleshooting
 
@@ -366,7 +402,10 @@ If something glitches or looks wrong:
 
 1. Make sure no other taskbar mods are turned on in Windhawk.
 2. Restart your computer, with this mod still on.
-3. If it's the app icons, try turning off "Squircle Icons", or "Use High
+3. On an Insider build, if the taskbar disappears or the dock steps aside,
+   check the mod's log for "Safety net" lines, which say what happened.
+   Saving the mod's settings makes it try again.
+4. If it's the app icons, try turning off "Squircle Icons", or "Use High
    Resolution Icons" if apps' custom icons don't show up.
 
 ## Credits

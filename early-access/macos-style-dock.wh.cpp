@@ -2,7 +2,7 @@
 // @id              macos-style-dock
 // @name            MacOS Style Dock
 // @description     Turns the Windows 11 taskbar into a macOS-style dock with magnifying icons
-// @version         1.2.7
+// @version         1.2.8
 // @author          Zach Vaughn
 // @github          https://github.com/zachvdev
 // @include         explorer.exe
@@ -88,12 +88,12 @@ at "System type".
 | Windows 11, version 25H2 or 24H2 | Yes |
 | Windows 11, version 23H2 or older | Not supported; Microsoft no longer updates them |
 | Windows 10 | No |
-| Windows Insider builds | Not supported; some have a newer taskbar the dock can't restyle |
+| Windows Insider builds (Dev, Beta, Canary) and 26H2 | Yes, detected on their own (see "Insider builds" below) |
 | x64 (Intel or AMD) | Yes |
 | ARM64 (like Snapdragon) | Should work, but not yet tested |
 | Taskbar at the bottom | Yes |
-| Taskbar at the top or a side | No |
-| "Small taskbar buttons" turned on | No |
+| Taskbar at the top or a side | No; on Windows that can move it, the dock steps aside until it's back at the bottom |
+| "Small taskbar buttons", or the taskbar's size set to small | Yes; the dock uses the regular size instead |
 | Several monitors | Yes, each taskbar becomes its own dock |
 | ExplorerPatcher, StartAllBack or another Windows 10-style taskbar | No, the dock restyles Windows 11's own taskbar |
 | Other taskbar mods turned on | Turn them off first (see below) |
@@ -119,6 +119,40 @@ at "System type".
   Taskbar", need "Control Start Menu" or "Control System Tray Menus" turned
   off.
 - **Smart App Control** blocks this mod, as it does all Windhawk mods.
+
+## Insider builds
+
+Windows Insider builds, and Windows 11 26H2, can come with a newer taskbar:
+one that can be moved to any edge of the screen, has its own size setting,
+and is built differently inside. The dock finds out which Windows it's on by
+itself, as it starts, and logs what it found (the build, the Insider channel,
+the taskbar's versions and whether it can be moved). When it finds an Insider
+build or the newer taskbar, it turns on "Insider Build Support":
+
+- The dock's height applies whatever size the taskbar asks for, and a taskbar
+  set to its small size is shown at the regular one, which the dock needs.
+- The taskbar's frame is found even when a new build moves it around, and
+  stretched to the dock's height.
+- The taskbar's layout is checked as it goes, and each new kind of item on it
+  is logged, so a bug report shows what changed.
+
+"Taskbar Safety Net" (on by default, on every build) makes sure a Windows the
+dock wasn't made for never leaves you without a taskbar. Each part goes back
+to Windows on its own, and the log says why:
+
+- **If Windows hides the taskbar anyway** while the dock keeps it shown (with
+  its auto-hide trick), within a few seconds the dock stops, and Windows'
+  own auto-hide setting is put back. It remembers this for your build until
+  you next save the mod's settings, so it doesn't happen at every sign-in.
+- **If the taskbar is on the top or a side**, the dock leaves it to Windows,
+  at its normal size, and takes it back once it's at the bottom again.
+- **If the taskbar's frame doesn't fill its window** (Insider builds only),
+  the dock fits it again, and if that doesn't take, stops trimming the
+  window to the dock, so whatever the taskbar shows stays visible.
+
+Both are under "Compatibility" in the settings. "Insider Build Support" can
+also be set to Always On, or Off. If something looks wrong on an Insider
+build, please send the mod's log: its first lines say what the dock found.
 
 ## Getting started
 
@@ -515,6 +549,8 @@ apply right away.
 - **Tooltips:** the app name labels' and Ctrl+I cards' color (their own, or
   matching the dock), font, font size, corner radius and tail, and a glow or
   shadow along each side.
+- **Compatibility:** Insider Build Support (detected by itself, or always on
+  or off) and the Taskbar Safety Net (see "Insider builds").
 
 ## Troubleshooting
 
@@ -522,7 +558,10 @@ If something glitches or looks wrong:
 
 1. Make sure no other taskbar mods are turned on in Windhawk.
 2. Restart your computer, with this mod still on.
-3. If it's the app icons, try turning off "Squircle Icons", or "Use High
+3. On an Insider build, if the taskbar disappears or the dock steps aside,
+   check the mod's log for "Safety net" lines, which say what happened.
+   Saving the mod's settings makes it try again.
+4. If it's the app icons, try turning off "Squircle Icons", or "Use High
    Resolution Icons" if apps' custom icons don't show up.
 
 ## Credits
@@ -964,6 +1003,18 @@ ALTaleX's OpenGlass) showed how a taskbar can be given real refraction.
     $name: Control System Tray Menus
     $description: Quick Settings and the Notification Center open at the screen's right edge just above the taskbar, sliding in from the right, without drop shadows. Turn off to leave them to Windows or another mod; this mod then stays out of their processes. (Default = Enabled)
   $name: Start and Tray Menus
+- compatibility:
+  - insiderMode: auto
+    $name: Insider Build Support
+    $description: Windows Insider builds and the newest taskbar (the one that can be moved to any edge, with its own size setting) lay the taskbar out differently. Auto-detect turns on the dock's handling for them when it finds one, and logs what it found. Always On uses it on any build; Off never does. (Default = Auto-detect)
+    $options:
+    - auto: Auto-detect
+    - "on": Always On
+    - "off": "Off"
+  - safetyNet: true
+    $name: Taskbar Safety Net
+    $description: If Windows hides the taskbar in a way the dock can't stop, lays it out where the dock doesn't expect it, or puts it on another edge than the bottom, the dock hands that part back to Windows instead of leaving you without a taskbar, and says why in its log. (Default = Enabled)
+  $name: Compatibility
 - tooltips:
   - color: ""
     $name: Color (#HEX)
@@ -1242,6 +1293,8 @@ struct Settings {
     bool tooltipTail;
     // Top, bottom, left, right, as tiles' but sized by the tooltip's height.
     std::array<TileEdge, 4> tooltipEdges;
+    int insiderMode;  // 0 auto-detect, 1 always on, 2 off (see COMPATIBILITY)
+    bool safetyNet;   // hands the taskbar back to Windows when the dock can't keep it right
 } g_settings;
 int g_settingsVersion = 0;  // counts loads, for what's measured once per look
 
@@ -1494,6 +1547,8 @@ void LoadSettings() {
     s.leftCorner = (LeftCorner)ChoiceSetting(L"hotCorners.bottomLeft",
                                              {L"taskView", L"start", L"off"}, 0);
     s.tray = (Show)ChoiceSetting(L"hotCorners.bottomRight", {L"tray", L"hidden", L"visible"}, 0);
+    s.insiderMode = ChoiceSetting(L"compatibility.insiderMode", {L"auto", L"on", L"off"}, 0);
+    s.safetyNet = Wh_GetIntSetting(L"compatibility.safetyNet") != 0;
 
     for (size_t i = 0; i < s.dockEdges.size(); i++) {
         auto name = [&](PCWSTR suffix) {
@@ -1786,6 +1841,225 @@ bool Try(F&& f, PCWSTR what = nullptr) {
         return false;
     }
 }
+
+// =============================================================================
+// COMPATIBILITY
+// =============================================================================
+// Which Windows the dock runs on, found as it starts and as the taskbar's DLLs
+// load, so Insider builds and the newest taskbar get what they need:
+//
+// - Windows' build, update revision and branch, and whether the PC gets
+//   Insider builds (and from which channel), from the registry.
+// - The versions of the taskbar's DLLs, which hold its layout.
+// - Whether the taskbar can be moved to any edge (Windows 11 26H2 and Insider
+//   builds), from taskbar.dll's feature flag for it (as in m417z's "Taskbar on
+//   top for Windows 11").
+//
+// With Insider Build Support on (by default, when any of these is found), the
+// dock's height applies whatever size Windows asks for, and the taskbar's
+// layout is checked as it goes (see SAFETY NET). The taskbar is told it's at
+// its regular size rather than the small one on any build, as the dock can't
+// use the small one. Everything found is logged once, for bug reports.
+
+namespace Compat {
+
+struct Os {
+    DWORD major = 0, minor = 0, build = 0, ubr = 0;
+    std::wstring branch;   // BuildBranch, such as ge_release
+    std::wstring channel;  // the Insider channel, such as Dev or Beta; empty if none
+    bool insider = false;
+};
+
+std::wstring RegString(HKEY root, PCWSTR key, PCWSTR value) {
+    WCHAR buffer[256];
+    DWORD size = sizeof(buffer);
+    if (RegGetValueW(root, key, value, RRF_RT_REG_SZ, nullptr, buffer, &size) != ERROR_SUCCESS) {
+        return {};
+    }
+    return buffer;
+}
+
+bool RegDword(HKEY root, PCWSTR key, PCWSTR value, DWORD& out) {
+    DWORD size = sizeof(out);
+    return RegGetValueW(root, key, value, RRF_RT_REG_DWORD, nullptr, &out, &size) ==
+           ERROR_SUCCESS;
+}
+
+bool ContainsNoCase(std::wstring text, std::wstring_view part) {
+    std::transform(text.begin(), text.end(), text.begin(), ::towlower);
+    return text.find(part) != std::wstring::npos;
+}
+
+Os const& GetOs() {
+    static Os os = [] {
+        Os o;
+        using RtlGetVersion_t = LONG(WINAPI*)(OSVERSIONINFOW*);
+        if (auto f = (RtlGetVersion_t)GetProcAddress(GetModuleHandle(L"ntdll.dll"),
+                                                     "RtlGetVersion")) {
+            OSVERSIONINFOW info{sizeof(info)};
+            if (f(&info) == 0) {
+                o.major = info.dwMajorVersion;
+                o.minor = info.dwMinorVersion;
+                o.build = info.dwBuildNumber;
+            }
+        }
+        constexpr WCHAR kCurrent[] = LR"(SOFTWARE\Microsoft\Windows NT\CurrentVersion)";
+        RegDword(HKEY_LOCAL_MACHINE, kCurrent, L"UBR", o.ubr);
+        o.branch = RegString(HKEY_LOCAL_MACHINE, kCurrent, L"BuildBranch");
+
+        // Set while the PC is in the Windows Insider Program.
+        constexpr WCHAR kSelfHost[] = LR"(SOFTWARE\Microsoft\WindowsSelfHost\Applicability)";
+        DWORD flighting = 0;
+        RegDword(HKEY_LOCAL_MACHINE, kSelfHost, L"IsBuildFlightingEnabled", flighting);
+        o.channel = RegString(HKEY_LOCAL_MACHINE, kSelfHost, L"BranchName");
+        if (o.channel.empty()) {
+            o.channel = RegString(HKEY_LOCAL_MACHINE,
+                                  LR"(SOFTWARE\Microsoft\WindowsSelfHost\UI\Selection)",
+                                  L"UIBranch");
+        }
+        // Canary and some Dev builds come from Windows' main branch.
+        bool prerelease = ContainsNoCase(o.branch, L"prerelease") ||
+                          ContainsNoCase(o.branch, L"canary");
+        o.insider = flighting != 0 || prerelease;
+        return o;
+    }();
+    return os;
+}
+
+struct Version {
+    WORD part[4] = {};
+    bool Known() const { return part[0] || part[1]; }
+};
+
+Version VersionOf(HMODULE module) {
+    Version v;
+    HRSRC res = module ? FindResource(module, MAKEINTRESOURCE(VS_VERSION_INFO), RT_VERSION)
+                       : nullptr;
+    HGLOBAL global = res ? LoadResource(module, res) : nullptr;
+    void* data = global ? LockResource(global) : nullptr;
+    VS_FIXEDFILEINFO* info = nullptr;
+    UINT size = 0;
+    if (!data || !VerQueryValue(data, L"\\", (void**)&info, &size) || !size) return v;
+    v.part[0] = HIWORD(info->dwFileVersionMS);
+    v.part[1] = LOWORD(info->dwFileVersionMS);
+    v.part[2] = HIWORD(info->dwFileVersionLS);
+    v.part[3] = LOWORD(info->dwFileVersionLS);
+    return v;
+}
+
+// Taskbar.View.dll's major version: 2609 and later were built with a newer
+// C++/WinRT, which sets most properties another way.
+std::atomic<int> g_taskbarViewMajor = 0;
+// Whether the taskbar can be moved to any edge: -1 unknown, 0 no, 1 yes.
+std::atomic<int> g_nativeMovable = -1;
+
+bool NewTaskbar() { return g_taskbarViewMajor >= 2609 || g_nativeMovable == 1; }
+
+// Whether this looks like an Insider build, or the newest taskbar.
+bool Detected() { return GetOs().insider || NewTaskbar(); }
+
+// Insider Build Support, as set: Auto-detect, Always On or Off.
+bool Active() {
+    switch (g_settings.insiderMode) {
+        case 1: return true;
+        case 2: return false;
+        default: return Detected();
+    }
+}
+
+void LogOs() {
+    auto& o = GetOs();
+    Wh_Log(L"Windows %u.%u.%u.%u (%s), %s%s%s", o.major, o.minor, o.build, o.ubr,
+           o.branch.empty() ? L"unknown branch" : o.branch.c_str(),
+           o.insider ? L"Insider" : L"not Insider",
+           o.channel.empty() ? L"" : L", channel ", o.channel.c_str());
+}
+
+void LogModule(PCWSTR name, HMODULE module) {
+    Version v = VersionOf(module);
+    Wh_Log(L"%s %u.%u.%u.%u", name, v.part[0], v.part[1], v.part[2], v.part[3]);
+}
+
+// Logs where Insider Build Support stands, when it may have changed.
+void LogActive() {
+    static int logged = -1;
+    int active = Active() ? 1 : 0;
+    if (active == logged) return;
+    logged = active;
+    PCWSTR how = g_settings.insiderMode == 1   ? L"always on, as set"
+                 : g_settings.insiderMode == 2 ? L"off, as set"
+                 : active                      ? L"on: an Insider build or the newest taskbar"
+                                               : L"off: not needed on this build";
+    Wh_Log(L"Insider Build Support: %s", how);
+}
+
+void NoteTaskbarView(HMODULE module) {
+    Version v = VersionOf(module);
+    g_taskbarViewMajor = v.part[0];
+    LogModule(L"Taskbar.View.dll", module);
+    LogActive();
+}
+
+void NoteNativeMovable(bool movable) {
+    g_nativeMovable = movable ? 1 : 0;
+    Wh_Log(L"Taskbar can be moved to any edge: %s", movable ? L"yes" : L"no");
+    LogActive();
+}
+
+// Where the user put the taskbar, on Windows that can move it (ABE_LEFT, _TOP,
+// _RIGHT or _BOTTOM), or -1 on any other.
+int SavedTaskbarEdge() {
+    DWORD edge;
+    if (RegDword(HKEY_CURRENT_USER, LR"(SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced)",
+                 L"TaskbarLocation", edge) &&
+        edge <= ABE_BOTTOM) {
+        return (int)edge;
+    }
+    return -1;
+}
+
+// The edge of its screen the taskbar window `tb` is on, from where it is. A
+// taskbar slid away by auto-hide is still on its edge.
+UINT TaskbarEdge(HWND tb) {
+    RECT r;
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetWindowRect(tb, &r) ||
+        !GetMonitorInfo(MonitorFromWindow(tb, MONITOR_DEFAULTTONEAREST), &mi)) {
+        return ABE_BOTTOM;
+    }
+    RECT const& m = mi.rcMonitor;
+    if (r.bottom - r.top > r.right - r.left) {
+        return (r.left + r.right) / 2 < (m.left + m.right) / 2 ? ABE_LEFT : ABE_RIGHT;
+    }
+    return (r.top + r.bottom) / 2 < (m.top + m.bottom) / 2 ? ABE_TOP : ABE_BOTTOM;
+}
+
+PCWSTR EdgeName(UINT edge) {
+    switch (edge) {
+        case ABE_LEFT: return L"left";
+        case ABE_TOP: return L"top";
+        case ABE_RIGHT: return L"right";
+        default: return L"bottom";
+    }
+}
+
+// Which Windows the dock last stopped keeping the taskbar shown on, as it
+// hid anyway (see SAFETY NET): this build and update.
+std::wstring BuildKey() {
+    auto& o = GetOs();
+    return std::to_wstring(o.build) + L"." + std::to_wstring(o.ubr);
+}
+
+}  // namespace Compat
+
+// Set by the safety net (see SAFETY NET): Windows hid the taskbar while the
+// dock was keeping it shown; the taskbar's frame doesn't fill its window, so
+// it isn't clipped; the taskbar isn't at the bottom of the screen, so the dock
+// leaves it to Windows.
+std::atomic<bool> g_autoHideUnsafe = false;
+std::atomic<bool> g_layoutUnsafe = false;
+std::atomic<bool> g_offBottom = false;
+std::atomic<bool> g_hasSecondaryTaskbar = false;
 
 // =============================================================================
 // SHELL JOBS
@@ -10220,6 +10494,7 @@ void MarkPlatesDirty() {
 // hooks, as the taskbar doesn't like its tree changing while it updates.
 void RefreshPlates() {
     Try(ScanTaskbars, L"ScanTaskbars");
+    if (g_offBottom) return;  // left to Windows (see SAFETY NET)
     for (auto& b : *g_buttons) {
         if (auto el = b.element.get()) Try([&] { EnsurePlate(el); }, L"EnsurePlate");
     }
@@ -11210,6 +11485,7 @@ void GiveBackWindowsSlides() {
 
 // Everything the mod changes in one button. Safe to call again.
 void ProcessButton(wux::FrameworkElement const& button) {
+    if (g_offBottom) return;  // left to Windows (see SAFETY NET)
     UpdateStartHidden(button);
     Button& b = TrackButton(button);
     ApplySpacing(button);
@@ -11771,17 +12047,34 @@ void ScanTray(wux::FrameworkElement const& frame) {
     });
 }
 
+// With Insider Build Support on, the taskbar's own kinds of elements are
+// logged as they're first seen, so a new one on an Insider build shows in bug
+// reports.
+void NoteElementKind(winrt::hstring const& type) {
+    static std::vector<winrt::hstring> seen;
+    std::wstring_view name = type;
+    if (!Compat::Active() || name.empty() || name.starts_with(L"Windows.UI.Xaml.") ||
+        name.starts_with(L"Microsoft.UI.Xaml.") || seen.size() >= 200 ||
+        std::find(seen.begin(), seen.end(), type) != seen.end()) {
+        return;
+    }
+    seen.push_back(type);
+    Wh_Log(L"Taskbar element: %s", type.c_str());
+}
+
 void ScanTaskbars() {
     std::erase_if(g_frames, [](auto& f) { return !f.get(); });
     g_buttons->remove_if([](Button const& b) { return !b.element.get(); });
     ForgetGoneOverrides();
     ForgetGoneIndicators();
+    if (g_offBottom) return;  // left to Windows (see SAFETY NET)
 
     for (auto& f : g_frames) {
         auto frame = f.get();
         if (!frame) continue;
         ForEachDescendant(frame, 12, [](wux::FrameworkElement const& el) {
             auto type = winrt::get_class_name(el);
+            NoteElementKind(type);
             if (type == L"Taskbar.TaskListButton" || type == L"Taskbar.ExperienceToggleButton") {
                 ProcessButton(el);
                 return false;
@@ -12543,9 +12836,59 @@ std::atomic<bool> g_applyingHeight = false;
 std::atomic<bool> g_trayResized = false;  // since the last height change
 thread_local bool g_inTrayUpdateFrameSize = false;
 
-// enumTaskbarSize: 0 = small, 1 = regular, 2 = large.
+// enumTaskbarSize: 0 = small, 1 = regular, 2 = large. Newer taskbars, with
+// their own size setting, may ask for other sizes: with Insider Build Support
+// on, the dock's height applies to any of them. Never while the taskbar is on
+// another edge, where it's as wide as this height (see SAFETY NET).
 bool OverrideHeight(int enumTaskbarSize) {
-    return g_taskbarHeight > 0 && (enumTaskbarSize == 1 || enumTaskbarSize == 2);
+    if (g_taskbarHeight <= 0 || g_offBottom) return false;
+    if (enumTaskbarSize == 1 || enumTaskbarSize == 2) return true;
+    return Compat::Active() && enumTaskbarSize >= 0 && enumTaskbarSize <= 8;
+}
+
+// ---- The taskbar's size setting ----
+// The dock needs the taskbar at its regular size: "small taskbar buttons", and
+// newer builds' own size setting at small, are taken as regular instead (as in
+// m417z's "Taskbar height and icon size"). The getter is folded with others of
+// unrelated interfaces, so only WindowsUdk's TaskbarSettings is changed.
+
+bool IsRuntimeClass(void* pThis, std::wstring_view className) {
+    void* abi = pThis ? *(void**)pThis : nullptr;
+    if (!abi) return false;
+    // Keyed by vtable, so each interface's class is asked for once.
+    static std::mutex mutex;
+    static std::unordered_map<void*, winrt::hstring> cache;
+    std::lock_guard lock(mutex);
+    auto [it, inserted] = cache.try_emplace(*(void**)abi);
+    if (inserted) {
+        Try([&] {
+            it->second = winrt::get_class_name(*reinterpret_cast<wf::IInspectable*>(pThis));
+        });
+    }
+    return it->second == className;
+}
+
+int OverrideTaskbarSize(void* pThis, int enumTaskbarSize) {
+    if (g_unloading || g_offBottom || g_taskbarHeight <= 0 || enumTaskbarSize != 0 ||
+        !IsRuntimeClass(pThis, L"WindowsUdk.UI.Shell.TaskbarSettings")) {
+        return enumTaskbarSize;
+    }
+    static bool logged = [] {
+        Wh_Log(L"The taskbar is set to its small size; the dock uses the regular one");
+        return true;
+    }();
+    (void)logged;
+    return 1;
+}
+
+using TaskbarSettings_Size_t = int(WINAPI*)(void* pThis);
+TaskbarSettings_Size_t TaskbarSettings_Size_TaskbarDll_Original;
+TaskbarSettings_Size_t TaskbarSettings_Size_TaskbarView_Original;
+TaskbarSettings_Size_t TaskbarSettings_Size_SystemTray_Original;
+
+template <auto& Original>
+int WINAPI TaskbarSettings_Size_Hook(void* pThis) {
+    return OverrideTaskbarSize(pThis, Original(pThis));
 }
 
 // The offset `regex` captures (in hex) from the first of the `limit`
@@ -12606,7 +12949,10 @@ void WINAPI TaskbarConfiguration_UpdateFrameSize_Hook(void* pThis) {
 
 VoidMethod_t Event_operator_call_Original;
 void WINAPI Event_operator_call_Hook(void* pThis) {
-    if (g_updatingFrameSize && g_taskbarHeight > 0) *g_updatingFrameSize = g_taskbarHeight;
+    if (g_updatingFrameSize && g_taskbarHeight > 0 && !g_offBottom &&
+        *g_updatingFrameSize >= 0 && *g_updatingFrameSize <= 4096) {
+        *g_updatingFrameSize = g_taskbarHeight;
+    }
     Event_operator_call_Original(pThis);
 }
 
@@ -12692,7 +13038,11 @@ LONG TrayLastHeightOffset() {
 }
 
 void WINAPI SystemTrayController_UpdateFrameSize_Hook(void* pThis) {
-    if (LONG offset = TrayLastHeightOffset()) *(double*)((BYTE*)pThis + offset) = 0;
+    // Only over what looks like a height, as for the icons' (see WithStockIconHeight).
+    if (LONG offset = TrayLastHeightOffset()) {
+        double* last = (double*)((BYTE*)pThis + offset);
+        if (*last >= 0 && *last <= 4096) *last = 0;
+    }
     SystemTray_UpdateFrameSize_Hook<SystemTrayController_UpdateFrameSize_Original>(pThis);
 }
 
@@ -12772,6 +13122,34 @@ LONG GetTaskbarFrameOffset() {
             LONG o = *(LONG*)(p + 7);
             if (o > 0 && o <= 0xFFFF) return o;
         }
+        // Newer builds' compilers may save a register first, or copy `this`
+        // before reading the frame: the first field read from `this` (or a
+        // copy of it), within its first instructions.
+        if (p) {
+            static const std::regex copy(R"(mov (\w+), rcx)", std::regex_constants::icase);
+            static const std::regex load(R"(mov \w+, (?:qword ptr )?\[(\w+)\+0x([0-9a-f]+)\])",
+                                         std::regex_constants::icase);
+            std::vector<std::string> self{"rcx"};
+            auto q = p;
+            for (int i = 0; i < 16; i++) {
+                WH_DISASM_RESULT result;
+                if (!Wh_Disasm((void*)q, &result)) break;
+                q += result.length;
+                std::string text = result.text;
+                if (text == "ret" || text.starts_with("call") || text.starts_with("jmp")) break;
+                std::smatch match;
+                if (std::regex_match(text, match, copy)) {
+                    self.push_back(match[1]);
+                } else if (std::regex_match(text, match, load) &&
+                           std::find(self.begin(), self.end(), match[1].str()) != self.end()) {
+                    LONG o = std::stol(match[2].str(), nullptr, 16);
+                    if (o >= 0x40 && o <= 0xFFFF) {
+                        Wh_Log(L"Taskbar frame offset: 0x%X (found by disassembly)", o);
+                        return o;
+                    }
+                }
+            }
+        }
 #elif defined(_M_ARM64)
         LONG o = OffsetFromDisasm(TaskbarController_OnGroupingModeChanged_Address, 10,
                                   std::regex(R"(ldr\s+x\d+, \[x\d+, #0x([0-9a-f]+)\])"));
@@ -12785,30 +13163,67 @@ LONG GetTaskbarFrameOffset() {
     return offset;
 }
 
+// Lifts the frame's MaxHeight, and fits the grid holding it, which has a height
+// of its own, to the frame.
+void FitTaskbarFrame(wux::FrameworkElement const& frame, bool grid) {
+    if (frame.MaxHeight() != std::numeric_limits<double>::infinity()) {
+        frame.MaxHeight(std::numeric_limits<double>::infinity());
+    }
+    if (!grid) return;
+    auto parent = wuxm::VisualTreeHelper::GetParent(frame).try_as<wux::FrameworkElement>();
+    if (parent && parent.Height() > 0 && parent.Height() != frame.Height()) {
+        parent.Height(frame.Height());
+    }
+}
+
+// Whether `p` can be read and starts with a vtable in a loaded module, as a
+// C++ object of the taskbar's does: an offset found on a build it wasn't made
+// for mustn't crash Explorer.
+bool LooksLikeObject(void* p, size_t size = sizeof(void*)) {
+    if (!p || IsBadReadPtr(p, size)) return false;
+    void* vtable = *(void**)p;
+    HMODULE module = nullptr;
+    return vtable && GetModuleHandleEx(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                       (LPCWSTR)vtable, &module);
+}
+
 VoidMethod_t TaskbarController_UpdateFrameHeight_Original;
 void WINAPI TaskbarController_UpdateFrameHeight_Hook(void* pThis) {
     wux::FrameworkElement frame{nullptr};
     Try([&] {
         LONG offset = GetTaskbarFrameOffset();
+        // The pointer read there must look like an object of the taskbar's.
         void* taskbarFrame = offset ? *(void**)((BYTE*)pThis + offset) : nullptr;
-        if (taskbarFrame) {
+        if (LooksLikeObject(taskbarFrame, 2 * sizeof(void*)) &&
+            LooksLikeObject(((void**)taskbarFrame)[1])) {
             ((::IUnknown**)taskbarFrame)[1]->QueryInterface(
                 winrt::guid_of<wux::FrameworkElement>(), winrt::put_abi(frame));
         }
-        if (frame) frame.MaxHeight(std::numeric_limits<double>::infinity());
+        if (frame && winrt::get_class_name(frame) != L"Taskbar.TaskbarFrame") frame = nullptr;
+        if (frame) FitTaskbarFrame(frame, false);
     });
+    // Without the frame (its offset not found on this build), the frames the
+    // dock already knows are lifted instead, so the taskbar doesn't stay at
+    // the stock height inside a taller window.
+    if (!frame && !g_unloading) {
+        for (auto& f : g_frames) {
+            if (auto known = f.get()) Try([&] { FitTaskbarFrame(known, false); });
+        }
+    }
 
     TaskbarController_UpdateFrameHeight_Original(pThis);
-    if (!frame) return;
+    if (!frame) {
+        if (!g_unloading) {
+            for (auto& f : g_frames) {
+                if (auto known = f.get()) Try([&] { FitTaskbarFrame(known, true); });
+            }
+        }
+        return;
+    }
 
     if (!g_unloading) Try([&] { NoteTaskbarFrame(frame); });  // found at startup too
-    Try([&] {
-        // The grid holding the frame has a height of its own.
-        auto grid = wuxm::VisualTreeHelper::GetParent(frame).try_as<wux::FrameworkElement>();
-        if (grid && grid.Height() > 0 && grid.Height() != frame.Height()) {
-            grid.Height(frame.Height());
-        }
-    });
+    Try([&] { FitTaskbarFrame(frame, true); });
 }
 
 // ---- Applying a new height ----
@@ -12849,7 +13264,9 @@ GetDouble_t TaskbarConfiguration_GetIconHeightInViewPixels_Original;
 double WINAPI TaskbarConfiguration_GetIconHeightInViewPixels_Hook(void* pThis) {
     double height = TaskbarConfiguration_GetIconHeightInViewPixels_Original(pThis);
     // 16 = "small taskbar buttons", which isn't supported.
-    if (g_size.iconLoadSize <= 0 || g_inTaskbarFrameGetMetrics || height <= 16) return height;
+    if (g_size.iconLoadSize <= 0 || g_offBottom || g_inTaskbarFrameGetMetrics || height <= 16) {
+        return height;
+    }
     return g_size.iconLoadSize;
 }
 
@@ -12893,6 +13310,16 @@ void WithStockIconHeight(void* pThis, F original) {
     if (!offset) return original();
     double* iconHeight = (double*)((BYTE*)pThis + offset);
     double saved = *iconHeight;
+    // Only what looks like an icon's height is swapped: on a build the offset
+    // wasn't found right for, something else is there.
+    if (!(saved >= 0 && saved <= 1024)) {
+        static bool logged = [] {
+            Wh_Log(L"Icon height offset doesn't fit this build; icon resolution unchanged");
+            return true;
+        }();
+        (void)logged;
+        return original();
+    }
     *iconHeight = kStockIconSize;
     original();
     *iconHeight = saved;
@@ -12937,7 +13364,7 @@ void WINAPI TaskListButton_OverlayIcon_Hook(void* pThis, void* stream) {
 
 template <auto& Original>
 void WINAPI DockIconHeight_Hook(void* pThis, double height) {
-    if (DockSizesIcons() && height > 16) height = g_size.icon;
+    if (DockSizesIcons() && height > 16 && !g_offBottom) height = g_size.icon;
     Original(pThis, height);
 }
 
@@ -13542,9 +13969,15 @@ CSecondaryTray__AutoHide_t CSecondaryTray__AutoHide_Original;
 
 // Only with the hook that keeps the taskbar from hiding: without taskbar.dll's
 // symbols, turning auto-hide on would really hide it, and the dock with it.
-// Otherwise the dock stays as Windows lays the taskbar out, and a setting left
-// on by an earlier session is put back.
-bool KeepTaskbarShown() { return !g_unloading && TrayUI__Hide_Original; }
+// The same for other screens' taskbars, when there are any. Not either once
+// Windows has hidden the taskbar anyway (as some Insider builds may), or while
+// it's on another edge (see SAFETY NET). Otherwise the dock stays as Windows
+// lays the taskbar out, and a setting left on by an earlier session is put back.
+bool KeepTaskbarShown() {
+    return !g_unloading && TrayUI__Hide_Original &&
+           (CSecondaryTray__AutoHide_Original || !g_hasSecondaryTaskbar) && !g_autoHideUnsafe &&
+           !g_offBottom;
+}
 
 void ApplyAutoHide() {
     HWND tb = FindTaskbar();
@@ -13598,7 +14031,9 @@ void NoteIconsMoving() {
 HRGN TaskbarRegion(HWND tb) {
     RECT window;
     bool rising = g_dockExpanded || IconsMoving() || (LaunchBouncing() && !DockHidden());
-    if (!KeepTaskbarShown() || rising || !GetWindowRect(tb, &window)) return nullptr;
+    if (!KeepTaskbarShown() || g_layoutUnsafe || rising || !GetWindowRect(tb, &window)) {
+        return nullptr;
+    }
     int width = window.right - window.left, height = window.bottom - window.top;
     UINT dpi = GetDpiForWindow(tb);
     bool trayShown = TrayShown() && !g_taskViewOpen;
@@ -13701,9 +14136,17 @@ void ScheduleOverWindows(bool autoHide) {
     if (!w || !PostMessage(w, kUpdateOverWindowsMessage, 0, 0)) g_overWindowsPending = 0;
 }
 
+void StartSafetyNet();
+
 void UpdateOverWindows() {
     int pending = std::exchange(g_overWindowsPending, 0);
     if (g_unloading || !pending) return;
+    StartSafetyNet();
+    bool secondary = false;
+    ForEachTaskbarWindow([&secondary](HWND, bool primary) { secondary = secondary || !primary; });
+    if (secondary != g_hasSecondaryTaskbar.exchange(secondary)) {
+        pending = 2;  // may keep them shown now, or not
+    }
     if (pending == 2) ApplyAutoHide();
     UpdateAppBars();
     ClipTaskbars();
@@ -13714,6 +14157,185 @@ void ApplyMagnifyOverWindows() {
     if (HWND tb = FindTaskbar()) {
         RunFromWindowThread(tb, [](void*) { ScheduleOverWindows(true); }, nullptr);
     }
+}
+
+// =============================================================================
+// SAFETY NET
+// =============================================================================
+// Checked every second on the taskbar's thread, so that a Windows the dock
+// wasn't made for (as an Insider build can be) never leaves the user without a
+// taskbar. Each part goes back to Windows on its own, and the log says why.
+// Off with "Taskbar Safety Net".
+//
+// - Auto-hide: the dock turns Windows' auto-hide on and keeps the taskbar from
+//   hiding (see KeepTaskbarShown). If it hides anyway, on any screen, the dock
+//   stops, and Windows' own setting is put back. Remembered for this build and
+//   update, until this mod's settings are next saved.
+// - The edge: on Windows that can move the taskbar, the dock only works with
+//   it at the bottom. On any other edge, its height, clip, auto-hide and dock
+//   are taken away, and come back once it's at the bottom again.
+// - The layout, with Insider Build Support on: the taskbar's frame should fill
+//   its window, which the dock clips to its strip. If it doesn't, the frame is
+//   fitted again; if that doesn't take, the window isn't clipped, so whatever
+//   the taskbar shows can be seen.
+
+constexpr UINT_PTR kSafetyTimer = 9;
+constexpr UINT kSafetyMs = 1000;
+constexpr WCHAR kAutoHideUnsafeValue[] = L"autoHideUnsafeOn";
+bool g_safetyNetOn = false;
+int g_hiddenChecks = 0;  // in a row, each a second apart
+int g_edgeChecks = 0;
+int g_misfitChecks = 0;
+int g_fitChecks = 0;
+
+void StartSafetyNet() {
+    if (g_safetyNetOn || g_unloading) return;
+    HWND w = g_modWindow;
+    g_safetyNetOn = w && SetTimer(w, kSafetyTimer, kSafetyMs, nullptr);
+}
+
+// Whether Windows has hidden taskbar window `tb`: slid off its screen, or not
+// shown at all.
+bool TaskbarSlidAway(HWND tb) {
+    if (!IsWindowVisible(tb)) return true;
+    RECT r;
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetWindowRect(tb, &r) ||
+        !GetMonitorInfo(MonitorFromWindow(tb, MONITOR_DEFAULTTONEAREST), &mi)) {
+        return false;
+    }
+    LONG shown = std::min(r.bottom, mi.rcMonitor.bottom) - std::max(r.top, mi.rcMonitor.top);
+    return shown <= MulDiv(8, GetDpiForWindow(tb), 96);
+}
+
+void CheckAutoHide() {
+    bool slid = false;
+    if (KeepTaskbarShown()) {
+        ForEachTaskbarWindow([&slid](HWND tb, bool) { slid = slid || TaskbarSlidAway(tb); });
+    }
+    if (!slid) {
+        g_hiddenChecks = 0;
+        return;
+    }
+    if (++g_hiddenChecks < 3) return;
+    g_hiddenChecks = 0;
+    g_autoHideUnsafe = true;
+    std::wstring key = Compat::BuildKey();
+    Wh_SetStringValue(UserValueName(kAutoHideUnsafeValue).c_str(), key.c_str());
+    Wh_Log(L"Safety net: Windows hid the taskbar although the dock keeps it shown. Auto-hide "
+           L"is left to Windows on this build (%s) until this mod's settings are next saved",
+           key.c_str());
+    ScheduleOverWindows(true);  // Windows' own setting back, the clip and app bars gone
+}
+
+void SetOffBottom(bool off, UINT edge) {
+    if (off == g_offBottom) return;
+    g_offBottom = off;
+    if (off) {
+        Wh_Log(L"Safety net: the taskbar is on the %s edge, and the dock only works at the "
+               L"bottom. It's left to Windows until it's back there",
+               Compat::EdgeName(edge));
+        g_pointerOver = false;
+        Try(HideLabel);
+        Try([] { BuildRow(nullptr); });  // icons back to their size
+        Try(RemovePlates);
+    } else {
+        Wh_Log(L"Safety net: the taskbar is at the bottom again; the dock takes it back");
+        Try(ScanTaskbars);
+        MarkPlatesDirty();
+    }
+    g_layoutUnsafe = false;
+    g_misfitChecks = g_fitChecks = 0;
+    ScheduleOverWindows(true);
+    if (g_taskbarHeight > 0) ApplyTaskbarHeight();  // the stock height there, the dock's here
+}
+
+void CheckEdge() {
+    UINT edge = ABE_BOTTOM;
+    ForEachTaskbarWindow([&edge](HWND tb, bool) {
+        UINT e = Compat::TaskbarEdge(tb);
+        if (e != ABE_BOTTOM) edge = e;
+    });
+    bool off = edge != ABE_BOTTOM;
+    if (off == g_offBottom) {
+        g_edgeChecks = 0;
+        return;
+    }
+    if (++g_edgeChecks < 2) return;
+    g_edgeChecks = 0;
+    SetOffBottom(off, edge);
+}
+
+// How much shorter taskbar frame `frame` is than its window's content, in view
+// pixels: 0 when it fills it, as the dock's clip expects.
+double FrameShortfall(wux::FrameworkElement const& frame) {
+    auto root = frame.XamlRoot();
+    auto content = root ? root.Content().try_as<wux::FrameworkElement>() : nullptr;
+    if (!content) return 0;
+    double contentHeight = content.ActualHeight(), frameHeight = frame.ActualHeight();
+    if (contentHeight <= 0 || frameHeight <= 0) return 0;  // not laid out yet
+    return std::max(0.0, contentHeight - frameHeight);
+}
+
+void CheckLayout() {
+    if (!Compat::Active() || g_offBottom || g_taskbarHeight <= 0) {
+        g_misfitChecks = g_fitChecks = 0;
+        if (g_layoutUnsafe.exchange(false)) ScheduleOverWindows(false);
+        return;
+    }
+    bool misfit = false;
+    for (auto& f : g_frames) {
+        auto frame = f.get();
+        if (!frame) continue;
+        double shortfall = FrameShortfall(frame);
+        if (shortfall <= 2) continue;
+        misfit = true;
+        // Fitted again, at first: its MaxHeight lifted, and its height made the
+        // window's, as the taskbar may not have asked for the dock's.
+        if (g_misfitChecks == 0) {
+            Wh_Log(L"Safety net: the taskbar's frame is %.0f pixels short of its window; "
+                   L"fitting it",
+                   shortfall);
+            FitTaskbarFrame(frame, false);
+            double height = frame.Height();
+            if (!std::isnan(height) && height > 0) frame.Height(height + shortfall);
+            FitTaskbarFrame(frame, true);
+        }
+    }
+    if (misfit) {
+        g_fitChecks = 0;
+        if (++g_misfitChecks == 3 && !g_layoutUnsafe.exchange(true)) {
+            Wh_Log(L"Safety net: the taskbar doesn't fill its window on this build, so it's "
+                   L"no longer clipped to the dock");
+            ScheduleOverWindows(false);
+        }
+        return;
+    }
+    g_misfitChecks = 0;
+    if (g_layoutUnsafe && ++g_fitChecks >= 3) {
+        g_fitChecks = 0;
+        g_layoutUnsafe = false;
+        Wh_Log(L"Safety net: the taskbar fills its window again; clipped to the dock again");
+        ScheduleOverWindows(false);
+    }
+}
+
+void SafetyCheck() {
+    if (g_unloading || !g_settings.safetyNet) return;
+    Try(CheckEdge, L"Safety net: edge");
+    Try(CheckAutoHide, L"Safety net: auto-hide");
+    Try(CheckLayout, L"Safety net: layout");
+}
+
+// Cleared as the settings are saved, so whatever the safety net gave back to
+// Windows is tried again.
+void ResetSafetyNet() {
+    g_hiddenChecks = g_edgeChecks = g_misfitChecks = g_fitChecks = 0;
+    if (g_autoHideUnsafe.exchange(false)) {
+        Wh_Log(L"Safety net: the dock keeps the taskbar shown again, as the settings were saved");
+    }
+    Wh_SetStringValue(UserValueName(kAutoHideUnsafeValue).c_str(), L"");
+    g_layoutUnsafe = false;
 }
 
 LRESULT CALLBACK ModWindowProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -13766,6 +14388,10 @@ LRESULT CALLBACK ModWindowProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
                 else Try(GlassTick, L"Liquid Glass");
                 return 0;
             }
+            if (wParam == kSafetyTimer) {
+                SafetyCheck();
+                return 0;
+            }
             if (wParam == kTrayClipTimer) {
                 KillTimer(hWnd, kTrayClipTimer);
                 ScheduleOverWindows(false);
@@ -13801,9 +14427,30 @@ LRESULT CALLBACK ModWindowProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
 // HOOK INSTALLATION
 // =============================================================================
 
+// Taskbar.dll's feature flag for the taskbar on any edge, and the overloads
+// that flag replaced (as found by m417z's "Taskbar on top for Windows 11").
+void* wil_Feature_59213768_GetImpl_impl;
+using WilFeatureImpl_IsEnabled_t = bool(WINAPI*)(void* pThis, int reportingKind);
+WilFeatureImpl_IsEnabled_t WilFeatureImpl_59213768_IsEnabled;
+void* TrayUI_VerifySize_WithoutMonitor;
+void* TrayUI__HandleSizing_WithoutMonitor;
+
+bool IsTaskbarMovable() {
+    if (wil_Feature_59213768_GetImpl_impl && WilFeatureImpl_59213768_IsEnabled) {
+        constexpr int kReportingKindNone = 0;
+        return WilFeatureImpl_59213768_IsEnabled(wil_Feature_59213768_GetImpl_impl,
+                                                 kReportingKindNone);
+    }
+    // The feature gave these a monitor parameter, so builds with neither the
+    // flag nor the old overloads always have it.
+    return !TrayUI_VerifySize_WithoutMonitor && !TrayUI__HandleSizing_WithoutMonitor;
+}
+
 bool HookTaskbarDllSymbols() {
+    Compat::LogOs();
     HMODULE module = LoadLibraryEx(L"taskbar.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!module) return false;
+    Compat::LogModule(L"taskbar.dll", module);
 
     WindhawkUtils::SYMBOL_HOOK taskbarDllHooks[] = {
         {{LR"(public: void __cdecl TrayUI::_StuckTrayChange(void))"},
@@ -13829,8 +14476,29 @@ bool HookTaskbarDllSymbols() {
          &CTaskListThumbnailWnd_DisplayUI_Original, CTaskListThumbnailWnd_DisplayUI_Hook, true},
         {{LR"(public: virtual void __cdecl CTaskListThumbnailWnd::LayoutThumbnails(void))"},
          &CTaskListThumbnailWnd_LayoutThumbnails_Original, CTaskListThumbnailWnd_LayoutThumbnails_Hook, true},
+        // The taskbar's size setting (missing in older builds)
+        {{LR"(public: __cdecl winrt::impl::consume_WindowsUdk_UI_Shell_ITaskbarSettings<struct winrt::WindowsUdk::UI::Shell::ITaskbarSettings>::Size(void)const )"},
+         &TaskbarSettings_Size_TaskbarDll_Original, TaskbarSettings_Size_Hook<TaskbarSettings_Size_TaskbarDll_Original>, true},
+        // Whether the taskbar can be moved to any edge (see COMPATIBILITY)
+        {{LR"(class wil::details::FeatureImpl<struct __WilFeatureTraits_Feature_59213768> `private: static class wil::details::FeatureImpl<struct __WilFeatureTraits_Feature_59213768> & __cdecl wil::Feature<struct __WilFeatureTraits_Feature_59213768>::GetImpl(void)'::`2'::impl)",
+          LR"(class wil::details::FeatureImpl<struct __WilExternalFeatureTraits_Feature_59213768> `private: static class wil::details::FeatureImpl<struct __WilExternalFeatureTraits_Feature_59213768> & __cdecl wil::Feature<struct __WilExternalFeatureTraits_Feature_59213768>::GetImpl(void)'::`2'::impl)"},
+         &wil_Feature_59213768_GetImpl_impl, nullptr, true},
+        {{LR"(public: bool __cdecl wil::details::FeatureImpl<struct __WilFeatureTraits_Feature_59213768>::__private_IsEnabled(enum wil::ReportingKind))",
+          LR"(public: bool __cdecl wil::details::FeatureImpl<struct __WilExternalFeatureTraits_Feature_59213768>::__private_IsEnabled(enum wil::ReportingKind))"},
+         &WilFeatureImpl_59213768_IsEnabled, nullptr, true},
+        {{LR"(public: virtual void __cdecl TrayUI::VerifySize(bool,bool))"},
+         &TrayUI_VerifySize_WithoutMonitor, nullptr, true},
+        {{LR"(public: int __cdecl TrayUI::_HandleSizing(unsigned __int64,struct tagRECT *,unsigned int,bool))"},
+         &TrayUI__HandleSizing_WithoutMonitor, nullptr, true},
     };
-    return WindhawkUtils::HookSymbols(module, taskbarDllHooks, ARRAYSIZE(taskbarDllHooks));
+    if (!WindhawkUtils::HookSymbols(module, taskbarDllHooks, ARRAYSIZE(taskbarDllHooks))) {
+        return false;
+    }
+    Compat::NoteNativeMovable(IsTaskbarMovable());
+    if (TrayUI__Hide_Original && !CSecondaryTray__AutoHide_Original) {
+        Wh_Log(L"Other screens' taskbars can't be kept shown on this build");
+    }
+    return true;
 }
 
 // The name the symbol extraction script expects for a list of hooks that
@@ -13936,6 +14604,9 @@ bool HookTaskbarViewSymbols(HMODULE module, bool withTray) {
          &ExperienceToggleButton_UpdateButtonPadding_Original, ExperienceToggleButton_UpdateButtonPadding_Hook, true},
         {{LR"(public: void __cdecl winrt::Microsoft::Windows::Taskbar::implementation::TaskbarComponentHost::IconHeight(double))"},
          &TaskbarComponentHost_IconHeight_Original, DockIconHeight_Hook<TaskbarComponentHost_IconHeight_Original>, true},
+        // The taskbar's size setting (missing in older builds)
+        {{LR"(public: __cdecl winrt::impl::consume_WindowsUdk_UI_Shell_ITaskbarSettings<struct winrt::WindowsUdk::UI::Shell::ITaskbarSettings>::Size(void)const )"},
+         &TaskbarSettings_Size_TaskbarView_Original, TaskbarSettings_Size_Hook<TaskbarSettings_Size_TaskbarView_Original>, true},
     };
     // On builds with the tray here too, its symbols are looked up in the same call.
     std::vector<COMBINED_SH> allHooks(std::make_move_iterator(std::begin(taskbarViewHooks)),
@@ -13953,7 +14624,13 @@ bool HookTaskbarViewSymbols(HMODULE module, bool withTray) {
 }
 
 bool HookTraySymbols(HMODULE module) {
+    Compat::LogModule(L"SystemTray.dll", module);
     auto systemTrayHooks = GetTrayHooks();
+    // SystemTray.dll: the taskbar's size setting (missing in older builds). In
+    // Taskbar.View.dll with the tray, it's among Taskbar.View.dll's own hooks.
+    systemTrayHooks.push_back(
+        {{LR"(public: __cdecl winrt::impl::consume_WindowsUdk_UI_Shell_ITaskbarSettings<struct winrt::WindowsUdk::UI::Shell::ITaskbarSettings>::Size(void)const )"},
+         &TaskbarSettings_Size_SystemTray_Original, TaskbarSettings_Size_Hook<TaskbarSettings_Size_SystemTray_Original>, true});
     if (!WindhawkUtils::HookSymbols(module, systemTrayHooks.data(), systemTrayHooks.size())) {
         return false;
     }
@@ -14010,6 +14687,7 @@ bool HookTaskbarModules() {
     bool hooked = false;
     if (HMODULE view = GetModuleHandle(L"Taskbar.View.dll");
         view && !g_taskbarViewHooked.exchange(true)) {
+        Compat::NoteTaskbarView(view);
         bool withTray = !GetModuleHandle(L"SystemTray.dll") && TaskbarViewHasTray(view) &&
                         !g_trayHooked.exchange(true);
         HookTaskbarViewSymbols(view, withTray);
@@ -15263,6 +15941,27 @@ BOOL Wh_ModInit() {
     }
     g_shellJobWork = CreateThreadpoolWork(RunShellJob, nullptr, nullptr);
 
+    // What the safety net found before (see SAFETY NET): Windows hid the
+    // taskbar anyway on this build, or the taskbar isn't at the bottom.
+    if (g_settings.safetyNet) {
+        WCHAR unsafeOn[64] = L"";
+        Wh_GetStringValue(UserValueName(kAutoHideUnsafeValue).c_str(), unsafeOn,
+                          ARRAYSIZE(unsafeOn));
+        if (*unsafeOn && Compat::BuildKey() == unsafeOn) {
+            g_autoHideUnsafe = true;
+            Wh_Log(L"Safety net: auto-hide is left to Windows on this build, as it hid the "
+                   L"taskbar before; save this mod's settings to try again");
+        }
+        HWND tb = FindTaskbar();
+        int edge = tb ? (int)Compat::TaskbarEdge(tb) : Compat::SavedTaskbarEdge();
+        if (edge >= 0 && edge != ABE_BOTTOM) {
+            g_offBottom = true;
+            Wh_Log(L"Safety net: the taskbar is on the %s edge, and the dock only works at the "
+                   L"bottom. It's left to Windows until it's back there",
+                   Compat::EdgeName(edge));
+        }
+    }
+
     if (!HookTaskbarDllSymbols()) Wh_Log(L"taskbar.dll hooks failed; height won't change");
     HookTaskbarModules();
 
@@ -15374,6 +16073,10 @@ BOOL Wh_ModSettingsChanged(BOOL* reload) {
     bool ran = tb && RunFromWindowThread(tb, [](void*) {
         Settings old = g_settings;
         LoadSettings();
+        ResetSafetyNet();  // whatever it gave back to Windows is tried again
+        Compat::LogActive();
+        // Turned off, the dock takes a taskbar on another edge too.
+        if (!g_settings.safetyNet && g_offBottom) SetOffBottom(false, ABE_BOTTOM);
         RecolorSquircles(old);
         CloseInfoCard();  // what it says may have changed
         g_windowsRoom = {};  // learned again at the new sizes
@@ -15407,7 +16110,10 @@ BOOL Wh_ModSettingsChanged(BOOL* reload) {
         MarkPlatesDirty();
         Try(UpdateGlass, L"Liquid Glass");  // on or off, as now set
     }, nullptr);
-    if (!ran) LoadSettings();
+    if (!ran) {
+        LoadSettings();
+        ResetSafetyNet();
+    }
 
     // A new height or icon resolution: the taskbar resizes and reloads icons.
     if (g_taskbarHeight != oldTaskbarHeight || g_size.iconLoadSize != oldIconLoadSize) {
