@@ -1,18 +1,21 @@
-name: Feature request
+name: ✨ Feature request
 description: Suggest something new for the dock.
-title: "[Feature]: "
 labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for the idea! Please check the [existing issues](https://github.com/zachvdev/MacOS-Style-Dock/issues?q=is%3Aissue) first, in case someone already asked for it.
+        Thanks for the idea!
+
+        > [!NOTE]
+        > Please check the [existing issues](https://github.com/zachvdev/MacOS-Style-Dock/issues?q=is%3Aissue) first, in case someone already asked for it.
 
   - type: textarea
     id: idea
     attributes:
       label: What would you like?
       description: Describe the feature and how it would work.
+      placeholder: Let the dock show a badge with the number of unread notifications on each app…
     validations:
       required: true
 
@@ -21,6 +24,7 @@ body:
     attributes:
       label: Why would it help?
       description: What problem does it solve, or what would it let you do?
+      placeholder: It would let me see at a glance which apps need my attention, like on macOS.
     validations:
       required: true
 
@@ -29,5 +33,6 @@ body:
     attributes:
       label: Screenshots, mockups or examples
       description: How it looks on macOS, a sketch, or a screenshot of the part of the dock you mean.
+      placeholder: Drop images or a video here (optional)
     validations:
       required: false
