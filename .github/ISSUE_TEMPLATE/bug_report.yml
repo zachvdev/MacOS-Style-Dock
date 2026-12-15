@@ -1,13 +1,14 @@
-name: Bug report
+name: 🐞 Bug report
 description: Something in the dock or tray isn't working right.
-title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting this! I work on this mod in my free time, so a complete report is the fastest way to a fix.
-        **Reports without debug logs may be closed.**
+        Thanks for taking the time to report this! I work on this mod in my free time, so a complete report is the fastest way to a fix.
+
+        > [!IMPORTANT]
+        > **Debug logs are required.** Reports without them may be closed.
 
   - type: checkboxes
     id: checks
@@ -20,6 +21,86 @@ body:
           required: true
         - label: I restarted my computer with this mod turned on, and the problem is still there.
           required: true
+
+  - type: markdown
+    attributes:
+      value: |
+        ---
+        ## 🐞 The problem
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What's wrong?
+      description: Describe what happens. Be as specific as you can.
+      placeholder: When I maximize a window, the dock slides away but the tray stays cut off on the left…
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: How can I make it happen on my PC?
+      placeholder: |
+        1. Set Auto-Hide to Hybrid
+        2. Maximize a window
+        3. Move the pointer to the bottom of the screen
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+      placeholder: The tray stays complete when the dock is hidden.
+    validations:
+      required: false
+
+  - type: markdown
+    attributes:
+      value: |
+        ---
+        ## 📎 Screenshots and logs
+
+        > [!TIP]
+        > **Screenshots or a short video are strongly recommended.** Most dock problems are visual, and seeing it is often the fastest way for me to understand what's going on.
+
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots or video
+      description: Drag and drop images or a screen recording into the box. If Liquid Glass is on, press **Win+Ctrl+Shift+G** before capturing, or the dock won't show up.
+      placeholder: Drop images or a video here
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Debug logs
+      description: |
+        How to get them in Windhawk:
+        1. Open this mod and turn it **off**.
+        2. Go to the mod's **Advanced** tab and set **Debug logging** to **Detailed debug logs**.
+        3. Click **Show log output**, then turn the mod back **on**.
+        4. Make the problem happen, then copy everything in the log window and paste it here.
+        5. Set **Debug logging** back to **None** when you're done.
+
+        Too long to paste? Save it as a .txt file, write "attached" here, and attach the file under **Anything else** at the bottom.
+      placeholder: |
+        [macos-style-dock] [14004:LogMissingHooks]: All hooks in place
+        [macos-style-dock] [12882:operator()]: Icon height offset: 0x78
+        ...
+      render: text
+    validations:
+      required: true
+
+  - type: markdown
+    attributes:
+      value: |
+        ---
+        ## 🖥️ Your setup
 
   - type: input
     id: mod-version
@@ -34,8 +115,8 @@ body:
     id: windows-version
     attributes:
       label: Windows version and build
-      description: Press Win+R, type `winver` and press Enter. Include both the version and the OS build.
-      placeholder: "Windows 11 24H2, OS build 26100.9711"
+      description: Press **Win+R**, type `winver` and press Enter. Include both the version and the OS build.
+      placeholder: Windows 11 24H2, OS build 26100.9711
     validations:
       required: true
 
@@ -47,76 +128,20 @@ body:
     validations:
       required: false
 
-  - type: textarea
+  - type: input
     id: display
     attributes:
       label: Display setup
       description: Resolution, display scale, SDR or HDR, and how many monitors.
-      placeholder: |
-        1920x1080, 125% scale, SDR, 2 monitors (taskbar on both)
+      placeholder: 1920x1080, 125% scale, SDR, 2 monitors (taskbar on both)
     validations:
       required: false
-
-  - type: textarea
-    id: description
-    attributes:
-      label: What's wrong?
-      description: Describe what happens. Be as specific as you can.
-    validations:
-      required: true
-
-  - type: textarea
-    id: steps
-    attributes:
-      label: Steps to reproduce
-      description: How can I make it happen on my PC?
-      placeholder: |
-        1. Set Auto-Hide to Hybrid
-        2. Maximize a window
-        3. Move the pointer to the bottom of the screen
-        4. ...
-    validations:
-      required: true
-
-  - type: textarea
-    id: expected
-    attributes:
-      label: What did you expect to happen?
-    validations:
-      required: false
-
-  - type: textarea
-    id: screenshots
-    attributes:
-      label: Screenshots or video (strongly recommended)
-      description: |
-        **Please add at least one.** Drag and drop images or a short screen recording here. Most dock problems are visual, and a picture or video is often the fastest way for me to understand them.
-        If Liquid Glass is on, press Win+Ctrl+Shift+G before capturing, or the dock won't show up in the screenshot.
-    validations:
-      required: false
-
-  - type: textarea
-    id: logs
-    attributes:
-      label: Debug logs (required)
-      description: |
-        How to get them in Windhawk:
-        1. Open this mod and turn it **off**.
-        2. Go to the mod's **Advanced** tab and set **Debug logging** to **Detailed debug logs**.
-        3. Click **Show log output**, then turn the mod back **on**.
-        4. Make the problem happen, then copy everything in the log window and paste it here.
-        5. Set **Debug logging** back to **None** when you're done.
-
-        If the log is too long to paste, save it as a .txt file, write "attached" here, and attach the file under "Anything else" below.
-      render: text
-    validations:
-      required: true
 
   - type: textarea
     id: settings
     attributes:
-      label: Mod settings (text mode)
-      description: In the mod's **Settings** tab, switch to text mode and paste everything here.
+      label: Mod settings
+      description: In the mod's **Settings** tab, switch to text mode, then copy and paste everything here.
       render: text
     validations:
       required: false
@@ -125,6 +150,7 @@ body:
     id: extra
     attributes:
       label: Anything else
-      description: Other mods you run in explorer.exe, when it started (for example, after a Windows update), log files, or anything else that might help.
+      description: Other Windhawk mods you run in explorer.exe, when the problem started (for example, after a Windows update), log files, or anything else that might help.
+      placeholder: Optional
     validations:
       required: false
