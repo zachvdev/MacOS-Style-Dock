@@ -1,0 +1,51 @@
+name: 🤝 Collaboration request
+description: Want to work on the mod with me, or team up on something?
+labels: ["collaboration"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for wanting to help out! Tell me a bit about yourself and what you have in mind.
+
+        > [!NOTE]
+        > For a bug or a feature idea, please use the **Bug report** or **Feature request** form instead.
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What kind of collaboration?
+      options:
+        - Contributing code (a fix or a feature)
+        - Design (icons, visuals, mockups)
+        - Testing (new Windows builds, setups or hardware)
+        - Compatibility with another mod or app
+        - Something else
+    validations:
+      required: true
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to do?
+      description: Describe what you have in mind and how you'd like to work together.
+      placeholder: I'd like to add support for vertical taskbars, and could take on…
+    validations:
+      required: true
+
+  - type: textarea
+    id: background
+    attributes:
+      label: About you
+      description: Relevant experience, and links to your work (GitHub, Windhawk mods, portfolio).
+      placeholder: I've written two Windhawk mods (links) and know the Windows 11 taskbar code well…
+    validations:
+      required: false
+
+  - type: input
+    id: contact
+    attributes:
+      label: How can I reach you?
+      description: Optional. This issue is public, so only share contact details you're happy for anyone to see. If you leave it blank, I'll reply here.
+      placeholder: Discord username, email, …
+    validations:
+      required: false
