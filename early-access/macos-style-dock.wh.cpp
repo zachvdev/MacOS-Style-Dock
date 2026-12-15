@@ -2,7 +2,7 @@
 // @id              macos-style-dock
 // @name            MacOS Style Dock
 // @description     Turns the Windows 11 taskbar into a macOS-style dock with magnifying icons
-// @version         1.2.7
+// @version         1.2.8C
 // @author          Zach Vaughn
 // @github          https://github.com/zachvdev
 // @include         explorer.exe
@@ -13681,6 +13681,13 @@ void UpdateAppBars() {
             want.push_back(rect);
         });
     }
+    // EnumWindows lists the taskbars in z-order, which changes as
+    // they're raised; compared by index, two taskbars swapping places looked like
+    // a change and re-created the app bars (windows flickered, menus closed).
+    // Sorting by position makes the comparison independent of that order.
+    std::sort(want.begin(), want.end(), [](RECT const& a, RECT const& b) {
+        return a.left != b.left ? a.left < b.left : a.top < b.top;
+    });
     bool same = want.size() == g_appBars.size();
     for (size_t i = 0; same && i < want.size(); i++) same = EqualRect(&want[i], &g_appBars[i].rect);
     if (same) return;
