@@ -1,0 +1,33 @@
+name: Feature request
+description: Suggest something new for the dock.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea! Please check the [existing issues](https://github.com/zachvdev/MacOS-Style-Dock/issues?q=is%3Aissue) first, in case someone already asked for it.
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      description: Describe the feature and how it would work.
+    validations:
+      required: true
+
+  - type: textarea
+    id: why
+    attributes:
+      label: Why would it help?
+      description: What problem does it solve, or what would it let you do?
+    validations:
+      required: true
+
+  - type: textarea
+    id: examples
+    attributes:
+      label: Screenshots, mockups or examples
+      description: How it looks on macOS, a sketch, or a screenshot of the part of the dock you mean.
+    validations:
+      required: false
