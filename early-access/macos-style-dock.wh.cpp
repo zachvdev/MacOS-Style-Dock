@@ -865,6 +865,9 @@ ALTaleX's OpenGlass) showed how a taskbar can be given real refraction.
     - hybrid: Hybrid Dots
     - windows: Windows 11 Style
     - none: None
+  - dotColor: ""
+    $name: Dot Color (#HEX)
+    $description: Color of the dots under open apps. Leave blank for the automatic color, dark on a light dock and light on a dark one. (Default = Blank)
   - shadeIcons: true
     $name: Shade Icons When Clicked
     $description: As on a Mac, an icon darkens while the mouse button is held down on it. (Default = Enabled)
@@ -955,6 +958,12 @@ ALTaleX's OpenGlass) showed how a taskbar can be given real refraction.
     - tray: System Tray
     - hidden: Off and Hidden
     - visible: Off and Visible
+  - revealDistance: 3
+    $name: Reveal Distance (px)
+    $description: How close to the bottom of the screen, in screen pixels, the pointer has to get to bring back a hidden dock. Higher makes it easier to reach. (Default = 3)
+  - trayAlongBottom: false
+    $name: Tray Shows Along the Bottom
+    $description: With Bottom Right set to System Tray, the tray also slides in when the pointer reaches the bottom of the screen anywhere under it (within Reveal Distance), not only in the very corner. (Default = Disabled)
   $name: Hot Corners
 - menus:
   - controlStart: true
@@ -1232,6 +1241,10 @@ struct Settings {
     CustomIcon customFinder, customStart, customTrash;
     std::vector<AppIcon> appIcons;
     LeftCorner leftCorner;
+    int revealDistance;    // screen pixels, for bringing back a hidden dock
+    bool trayAlongBottom;  // the tray's hot corner reaches along the bottom under it
+    bool dotCustom;        // the dots in a color of the user's, rather than the dock's
+    uint8_t dotRgb[3];
     Show tray;
     std::array<DockEdge, 4> dockEdges;  // top, bottom, left, right
     uint8_t tooltipColor[3];
@@ -1494,6 +1507,9 @@ void LoadSettings() {
     s.leftCorner = (LeftCorner)ChoiceSetting(L"hotCorners.bottomLeft",
                                              {L"taskView", L"start", L"off"}, 0);
     s.tray = (Show)ChoiceSetting(L"hotCorners.bottomRight", {L"tray", L"hidden", L"visible"}, 0);
+    s.revealDistance = std::clamp(Wh_GetIntSetting(L"hotCorners.revealDistance"), 1, 100);
+    s.trayAlongBottom = Wh_GetIntSetting(L"hotCorners.trayAlongBottom");
+    s.dotCustom = HexSetting(L"dockItems.dotColor", s.dotRgb);
 
     for (size_t i = 0; i < s.dockEdges.size(); i++) {
         auto name = [&](PCWSTR suffix) {
@@ -3532,6 +3548,9 @@ void ApplyPlateLook(Plate& p) {
         if (d.element) d.element.Background(wuxm::SolidColorBrush(p.dividerColor));
     }
     p.dotColor = mark;
+    if (g_settings.dotCustom) {
+        p.dotColor = Color{255, g_settings.dotRgb[0], g_settings.dotRgb[1], g_settings.dotRgb[2]};
+    }
     ColorDots(p);
     ApplySurfaceLook(p.surface, look, fill, light,
                      ToneFor(g_settings.dockBrightnessLimit, true));  // always a ceiling
@@ -7535,7 +7554,8 @@ void UpdateAutoHide(POINT p, RECT const& m, UINT dpi, bool held, bool fullscreen
     LONG left = 0, right = 0;
     bool inSpan = DockSpanOn(m, left, right) && p.x >= left && p.x <= right;
     if (!g_dockRevealed) {
-        if (inSpan && p.y >= m.bottom - 3 && !fullscreen) RevealDock(true);
+        // Within "Reveal Distance" of the bottom (3px by default).
+        if (inSpan && p.y >= m.bottom - g_settings.revealDistance && !fullscreen) RevealDock(true);
         return;
     }
     bool nearDock = inSpan && p.y >= m.bottom - StripHeight(dpi);
@@ -10764,9 +10784,12 @@ void OnPollTimer() {
     float scale = dpiY / 96.0f;
 
     constexpr int edge = 2;
-    bool bottom = p.y >= m.bottom - 1 - edge;
-    bool inLeft = bottom && p.x <= m.left + edge;
-    bool inRight = bottom && p.x >= m.right - 1 - edge;
+    // "bottom" reaches as far as "Reveal Distance", so the full screen check
+    // covers that whole zone; the corners keep their few pixels.
+    bool bottom = p.y >= m.bottom - std::max(edge + 1, g_settings.revealDistance);
+    bool atEdge = p.y >= m.bottom - 1 - edge;
+    bool inLeft = atEdge && p.x <= m.left + edge;
+    bool inRight = atEdge && p.x >= m.right - 1 - edge;
     bool held = (GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000;
     // Only asked at the bottom edge, the only place the answer is used (the
     // corners, and revealing a hidden dock), rather than on every poll.
@@ -10790,7 +10813,8 @@ void OnPollTimer() {
         int zoneH = (int)((TrayRowSpan() + 8) * scale);
         bool overTray = p.x >= m.right - zoneW && p.y >= m.bottom - zoneH;
         bool reveal = g_trayRevealed;
-        if (inRight && !blocked) {
+        bool underTray = g_settings.trayAlongBottom && bottom && p.x >= m.right - zoneW;
+        if ((inRight || underTray) && !blocked) {
             reveal = true;
             g_trayAwayTicks = 0;
         } else if (g_trayRevealed) {
