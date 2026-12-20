@@ -5305,6 +5305,25 @@ void OnStockPixels(winrt::weak_ref<wuxc::Image> const& weak, wuxm::ImageSource c
         return RetrySquircleSoon(*s);
     }
     if (pixels.empty() || w <= 0 || h <= 0) return RetrySquircleSoon(*s);
+    // Without dynamic icon scaling (off on 23H2, feature 29785184), the taskbar
+    // decodes every icon at 24px whatever "Use High Resolution Icons" asks, so
+    // drawing it at the magnified size only stretches it. Start's icon, read
+    // from the shell at that size, is sharp.
+    bool sharpened = false;
+    if (auto bitmap = stock.try_as<wuxm::Imaging::BitmapSource>();
+        bitmap && bitmap.PixelWidth() > 0 && bitmap.PixelWidth() * 4 < w * 3 &&
+        !s->appId.empty()) {
+        int sw = 0, sh = 0;
+        auto start = AppIconPixels(s->appId, std::max(w, h), sw, sh);
+        if (!start.empty() && !Undersized(start, sw, sh)) {
+            Wh_Log(L"Icon for %s came at %dpx: Start's used instead", s->appId.c_str(),
+                   bitmap.PixelWidth());
+            pixels = std::move(start);
+            w = sw;
+            h = sh;
+            sharpened = true;
+        }
+    }
     if (RECT r = ShownBounds(pixels, w, h); r.right < r.left) {
         // Nothing drawn, maybe as hiding it hid it from the drawing too:
         // shown, and tried again.
@@ -5322,8 +5341,8 @@ void OnStockPixels(winrt::weak_ref<wuxc::Image> const& weak, wuxm::ImageSource c
         s->checked = true;
         s->tileUri = UriText(stock);
         ShowIconAgain(*s);
-        if (!small) return;  // the taskbar's own is fine
-        if (fromStart) {
+        if (!small && !sharpened) return;  // the taskbar's own is fine
+        if (fromStart || sharpened) {
             s->shown = BitmapFromPixels(w, h, pixels);
         } else {
             IconPixels big = EnlargeArtwork(std::move(pixels), w, h);
