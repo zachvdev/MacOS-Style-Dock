@@ -7530,8 +7530,15 @@ void WatchTaskView(bool watch) {
 
 // ---- Polling ----
 
-void UpdateAutoHide(POINT p, RECT const& m, UINT dpi, bool held, bool fullscreen) {
+void UpdateAutoHide(POINT p, RECT const& m, UINT dpi, bool held, bool fullscreen,
+                    bool trayRevealed) {
     if (!DockHides() || g_taskViewOpen) return;
+    // An accepted hot-corner reveal keeps the dock active too, so the tray
+    // remains interactive while the pointer is outside the center dock's span.
+    if (trayRevealed) {
+        RevealDock(true);  // also resets the dock's away ticks while the tray is up
+        return;
+    }
     LONG left = 0, right = 0;
     bool inSpan = DockSpanOn(m, left, right) && p.x >= left && p.x <= right;
     if (!g_dockRevealed) {
@@ -10807,7 +10814,10 @@ void OnPollTimer() {
         }
     }
 
-    if (g_settings.autoHide != AutoHide::Off) UpdateAutoHide(p, m, dpiY, held, fullscreen);
+    if (g_settings.autoHide != AutoHide::Off) {
+        UpdateAutoHide(p, m, dpiY, held, fullscreen,
+                       g_settings.tray == Show::HotCorner && g_trayRevealed);
+    }
 }
 
 // =============================================================================
