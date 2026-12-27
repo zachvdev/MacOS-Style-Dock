@@ -5067,7 +5067,8 @@ void WaitForIconsToSettle() {
         }
         StopSettlingIcons();
         g_iconsSettling = false;
-        for (auto& s : g_iconSwaps) {
+        for (auto it = g_iconSwaps.begin(); it != g_iconSwaps.end();) {
+            auto& s = *it++;
             auto image = s.image.get();
             if (image && NeedsPixels(s)) Try([&] { UpdateSwap(s, image); }, L"Squircle icon");
         }
