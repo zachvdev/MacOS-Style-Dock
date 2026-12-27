@@ -3649,6 +3649,9 @@ private:
 constexpr auto kNewAppIconWait = std::chrono::milliseconds(300);
 // The longest a new app's icon is kept out of sight while its tile's made.
 constexpr auto kHideNewIconFor = std::chrono::milliseconds(5000);
+// WriteableBitmap has no pixels-changed event. Reading it is cheap; drawing a
+// tile is not. Keep checking its bytes, even when no animation frames run.
+constexpr auto kStockVerifyEvery = std::chrono::milliseconds(500);
 
 struct IconSwap {
     winrt::weak_ref<wuxc::Image> image;
@@ -3657,6 +3660,7 @@ struct IconSwap {
     int custom = -1;                   // Custom: its entry in "App Icons"
     wuxm::ImageSource stock{nullptr};  // the taskbar's latest
     wuxm::ImageSource shown{nullptr};  // what replaces it, once ready
+    bool shellTile = false;  // rounded fallback independent of the stock pixels
     wuxm::ScaleTransform transform{nullptr};  // the mod's, while a replacement shows
     wf::IAsyncInfo render{nullptr};           // drawing the icon to make a tile from
     bool rendering = false;
@@ -3666,8 +3670,11 @@ struct IconSwap {
     int retries = 0;
     bool renderParent = false;  // drawing the icon alone was refused: what holds it is drawn
     bool checked = false;       // Plain: its pixels looked at, for this icon
-    std::wstring tileUri;       // what the taskbar's icon loaded from, as its tile was made
-    std::chrono::steady_clock::time_point tileMadeAt{};  // its tile's, if any (see KeepsTile)
+    std::vector<BYTE> pixels;    // last verified stock pixels, before any enlargement
+    int pixelWidth = 0, pixelHeight = 0;
+    bool refreshPixels = false;
+    bool settingSource = false;  // our Source writes must not look like taskbar updates
+    std::chrono::steady_clock::time_point verifyAt{};
     std::wstring appId;         // the app its button was for, as last processed
     std::chrono::steady_clock::time_point waitUntil{};  // for a new app's icon (see UpdateAppIcon)
     winrt::weak_ref<wux::UIElement> hidden;  // what holds it, while its tile's made (HideTillMade)
@@ -3677,7 +3684,8 @@ struct IconSwap {
 
 // Whether its replacement is still to be made from the taskbar's icon's pixels.
 bool NeedsPixels(IconSwap const& s) {
-    return (s.look == IconLook::Squircle && !s.shown) || (s.look == IconLook::Plain && !s.checked);
+    return s.refreshPixels || (s.look == IconLook::Squircle && !s.shown) ||
+           (s.look == IconLook::Plain && !s.checked);
 }
 
 // What was made from its icon dropped, along with any drawing of it still in
@@ -3686,15 +3694,39 @@ void ResetSwap(IconSwap& s) {
     if (s.render) Try([&] { s.render.Cancel(); });
     s.render = nullptr;
     s.rendering = false;
-    s.generation++;
+    static int generation = 0;  // also unique after a swap is removed and recreated
+    s.generation = ++generation;
     s.shown = nullptr;
-    s.tileUri.clear();
-    s.tileMadeAt = {};
+    s.shellTile = false;
     s.retry = false;
     s.retries = 0;
     s.renderParent = false;
     s.checked = false;
     s.waitUntil = {};
+    s.pixels.clear();
+    s.pixelWidth = s.pixelHeight = 0;
+    s.refreshPixels = false;
+    s.verifyAt = {};
+}
+
+// Keep the last tile while its input is revalidated. Duplicate notifications
+// need not bake another tile, nor expose the stock icon for a readable bitmap.
+void RefreshStock(IconSwap& s) {
+    auto shown = s.shown;
+    bool shellTile = s.shellTile;
+    auto pixels = std::move(s.pixels);
+    int w = s.pixelWidth, h = s.pixelHeight;
+    bool checked = s.checked;
+    bool renderParent = s.renderParent;
+    ResetSwap(s);
+    s.shown = shown;
+    s.shellTile = shellTile;
+    s.pixels = std::move(pixels);
+    s.pixelWidth = w;
+    s.pixelHeight = h;
+    s.checked = checked;
+    s.renderParent = renderParent;
+    s.refreshPixels = true;
 }
 
 extern bool g_iconsSettling;
@@ -4053,7 +4085,7 @@ void ApplyIconScale(wux::FrameworkElement const& el) {
 }
 
 void RequestSquircle(IconSwap& s, wuxc::Image const& image);
-wuxm::ImageSource CachedSquircle(wuxm::ImageSource const& stock, std::wstring const& appId);
+void UpdateAppIcon(wux::FrameworkElement const& el, wux::FrameworkElement const& button);
 void ArmSquircleRetry();
 void NoteIconChange();
 void OnStockChanged(wf::IInspectable const& sender);
@@ -4068,72 +4100,72 @@ void WatchStock(IconSwap& s) {
     });
 }
 
+void SetSwapSource(IconSwap& s, wuxc::Image const& image, wuxm::ImageSource const& source) {
+    if (image.Source() == source) return;
+    s.settingSource = true;
+    try {
+        image.Source(source);
+    } catch (...) {
+        s.settingSource = false;
+        throw;
+    }
+    s.settingSource = false;
+}
+
 void ShowSwap(IconSwap& s, wuxc::Image const& image) {
     auto source = s.shown ? s.shown : s.stock;
-    if (source && image.Source() != source) image.Source(source);
+    SetSwapSource(s, image, source);  // null stock must clear a previous replacement too
     ApplyIconSize(image);
     ApplyIconScale(image);
 }
 
 void UpdateSwap(IconSwap& s, wuxc::Image const& image) {
+    if (g_unloading) return;
+    if (auto button = s.button.get(); button && ButtonAppId(button) != s.appId) {
+        return UpdateAppIcon(image, button);
+    }
+    if (s.verifyAt == std::chrono::steady_clock::time_point{} &&
+        (s.look == IconLook::Squircle || s.look == IconLook::Plain) && s.stock &&
+        s.stock.try_as<wuxm::Imaging::WriteableBitmap>()) {
+        s.verifyAt = std::chrono::steady_clock::now() + kStockVerifyEvery;
+        ArmSquircleRetry();
+    }
     if (s.look == IconLook::Finder) s.shown = FinderIconSource(image);
     if (s.look == IconLook::Custom) s.shown = AppIconSource(s.custom, image);
-    if (s.look == IconLook::Squircle && !s.shown) {
-        s.shown = CachedSquircle(s.stock, s.appId);
-        if (s.shown) {
-            s.tileUri = UriText(s.stock);
-            s.tileMadeAt = std::chrono::steady_clock::now();
-        }
-    }
-    ShowSwap(s, image);
+    if (!s.rendering) ShowSwap(s, image);
     if (NeedsPixels(s)) RequestSquircle(s, image);
     if (!NeedsPixels(s)) ShowIconAgain(s);
 }
 
-// Whether the tile showing is kept as the taskbar loads its app's icon anew,
-// as it does as the app's windows open and close. A tile's made from the icon
-// as drawn, so making it again would show the taskbar's own icon first, for a
-// few frames: a flicker, for what's the same app. Not for a tile made in the
-// last few seconds, which may be of an icon that was still on its way in (see
-// UpdateAppIcon), nor once the button's another app's.
-constexpr auto kTileKeptAfter = std::chrono::seconds(5);
-
-bool KeepsTile(IconSwap const& s, wux::FrameworkElement const& button) {
-    return s.look == IconLook::Squircle && s.shown && s.tileMadeAt.time_since_epoch().count() &&
-           std::chrono::steady_clock::now() - s.tileMadeAt > kTileKeptAfter &&
-           !s.appId.empty() && ButtonAppId(button) == s.appId;
-}
-
 // The taskbar set an icon: kept to put back, and replaced again.
 void OnIconSourceChanged(wux::FrameworkElement const& el) {
+    if (g_unloading) return;
     IconSwap* s = FindSwap(el);
-    if (!s) return;
+    if (!s || s->settingSource) return;
     auto image = el.as<wuxc::Image>();
     auto source = image.Source();
-    if (source == s->shown || source == s->stock) return;
+    if (s->shown && source == s->shown) return;
     NoteIconChange();
     auto dp = wuxc::Image::SourceProperty();
     if (Override* o = FindOverride(el, dp)) o->original = image.ReadLocalValue(dp);
     auto button = s->button.get();
     int custom = -1;
     IconLook look = button ? LookFor(button, &custom) : IconLook::Stock;
-    if (look == s->look && custom == s->custom && button && KeepsTile(*s, button)) {
-        s->stock = source;
-        s->tileUri = UriText(source);
-        WatchStock(*s);
-        ShowSwap(*s, image);  // the tile again, over the taskbar's
-        return;
-    }
+    auto appId = button ? ButtonAppId(button) : std::wstring();
+    bool keep = source && look == s->look && custom == s->custom && appId == s->appId &&
+                (look == IconLook::Squircle || look == IconLook::Plain);
     s->stock = source;
     s->custom = custom;
     s->look = look;
-    if (button) s->appId = ButtonAppId(button);
-    ResetSwap(*s);
+    s->appId = appId;
+    if (keep) RefreshStock(*s);
+    else ResetSwap(*s);
     WatchStock(*s);
     UpdateSwap(*s, image);
 }
 
 void UpdateAppIcon(wux::FrameworkElement const& el, wux::FrameworkElement const& button) {
+    if (g_unloading) return;
     auto image = el.try_as<wuxc::Image>();
     if (!image) return;
     auto dp = wuxc::Image::SourceProperty();
@@ -4144,6 +4176,7 @@ void UpdateAppIcon(wux::FrameworkElement const& el, wux::FrameworkElement const&
     if (look == IconLook::Stock) {
         if (!s) return;
         ShowIconAgain(*s);
+        ResetSwap(*s);
         g_iconSwaps.remove_if([&](IconSwap const& swap) { return &swap == s; });
         Release(el, dp);
         Release(el, wux::UIElement::RenderTransformProperty());
@@ -4164,21 +4197,23 @@ void UpdateAppIcon(wux::FrameworkElement const& el, wux::FrameworkElement const&
     }
     s->button = winrt::make_weak(button);
     auto appId = ButtonAppId(button);
-    if (s->look != look || s->custom != custom) {
+    bool reused = !fresh && appId != s->appId;
+    if (s->look != look || s->custom != custom || reused) {
         s->look = look;
         s->custom = custom;
         ResetSwap(*s);
         WatchStock(*s);
-    } else if (appId != s->appId && !s->appId.empty()) {
+    }
+    if (reused) {
         // The taskbar gave this button to another app, as when one opens and
         // the rest move along. It can draw the new app's icon into the bitmap
         // it has, without setting it anew, so what was made from the old one
         // has to go. The new icon may still be on its way into the bitmap, so
-        // it's given a moment, unless there's a tile for it already.
+        // it's given a moment. A cache hit cannot establish whose pixels these
+        // are: even the same app and source may hold an older revision.
         NoteIconChange();
-        ResetSwap(*s);
         fresh = true;
-        if (s->look != IconLook::Squircle || !CachedSquircle(s->stock, appId)) {
+        if (s->look == IconLook::Squircle || s->look == IconLook::Plain) {
             s->waitUntil = std::chrono::steady_clock::now() + kNewAppIconWait;
             s->retry = true;
             s->retryAt = s->waitUntil;
@@ -4898,39 +4933,45 @@ struct CachedTile {
     std::wstring uri;
     std::wstring appId;
     wuxm::ImageSource tile{nullptr};
+    std::vector<BYTE> pixels;
+    int width = 0, height = 0;
     bool stale = false;
     StockWatch watch;
 };
 
 [[clang::no_destroy]] std::list<CachedTile> g_squircleCache;
 
-// `icon` loaded anew, from `uri`: its tiles are out of date, unless it's the
-// same file again.
-void ForgetCachedSquircle(wf::IInspectable const& icon, std::wstring const& uri) {
+// A URI identifies a location, not a decoded pixel revision.
+void ForgetCachedSquircle(wf::IInspectable const& icon) {
     for (auto& c : g_squircleCache) {
-        if (c.icon == icon && (uri.empty() || uri != c.uri)) c.stale = true;
+        if (c.icon == icon) c.stale = true;
     }
 }
 
-wuxm::ImageSource CachedSquircle(wuxm::ImageSource const& stock, std::wstring const& appId) {
+wuxm::ImageSource CachedSquircle(wuxm::ImageSource const& stock, std::wstring const& appId,
+                                std::vector<BYTE> const& pixels, int w, int h) {
     if (!stock) return nullptr;
     auto uri = UriText(stock);
     for (auto& c : g_squircleCache) {
-        if (!c.stale && c.icon == stock && c.uri == uri && c.appId == appId) return c.tile;
+        if (!c.stale && c.icon == stock && c.uri == uri && c.appId == appId &&
+            c.width == w && c.height == h && c.pixels == pixels) return c.tile;
     }
     return nullptr;
 }
 
 void CacheSquircle(wuxm::ImageSource const& stock, std::wstring const& appId,
-                   wuxm::ImageSource const& tile) {
+                   wuxm::ImageSource const& tile, std::vector<BYTE> const& pixels, int w, int h) {
     g_squircleCache.remove_if([&](CachedTile const& c) { return c.stale || c.icon == stock; });
     auto& c = g_squircleCache.emplace_front();
     c.icon = stock;
     c.uri = UriText(stock);
     c.appId = appId;
     c.tile = tile;
+    c.pixels = pixels;
+    c.width = w;
+    c.height = h;
     c.watch.Watch(stock, [](wf::IInspectable const& sender) {
-        ForgetCachedSquircle(sender, UriText(sender.try_as<wuxm::ImageSource>()));
+        ForgetCachedSquircle(sender);
     });
     while (g_squircleCache.size() > kSquircleCacheSize) g_squircleCache.pop_back();
 }
@@ -4969,6 +5010,7 @@ void RecolorSquircles(Settings const& old) {
     for (auto& swap : g_iconSwaps) {
         if (swap.look != IconLook::Squircle) continue;
         swap.shown = nullptr;
+        swap.shellTile = false;
         swap.retries = 0;
     }
 }
@@ -5025,7 +5067,8 @@ void WaitForIconsToSettle() {
         }
         StopSettlingIcons();
         g_iconsSettling = false;
-        for (auto& s : g_iconSwaps) {
+        for (auto it = g_iconSwaps.begin(); it != g_iconSwaps.end();) {
+            auto& s = *it++;
             auto image = s.image.get();
             if (image && NeedsPixels(s)) Try([&] { UpdateSwap(s, image); }, L"Squircle icon");
         }
@@ -5050,23 +5093,29 @@ void CancelSquircleRenders() {
 }
 
 // The taskbar loaded another icon into a bitmap it already had, without setting
-// it on the Image again: a tile made from what it held is out of date, unless
-// it's loaded from the same file again. Any drawing in progress is of the old
-// icon, so it's dropped.
+// it on the Image again. URI changes and ImageOpened both invalidate, including
+// ImageOpened after a URI change: the URI may have changed before the pixels.
 void OnStockChanged(wf::IInspectable const& sender) {
-    auto uri = UriText(sender.try_as<wuxm::ImageSource>());
-    ForgetCachedSquircle(sender, uri);
-    for (auto& s : g_iconSwaps) {
+    if (g_unloading) return;
+    ForgetCachedSquircle(sender);
+    for (auto it = g_iconSwaps.begin(); it != g_iconSwaps.end();) {
+        auto& s = *it++;
         if (s.look != IconLook::Squircle && s.look != IconLook::Plain) continue;
         if (!s.stock || s.stock != sender) continue;
-        if ((s.shown || s.checked) && !uri.empty() && uri == s.tileUri) continue;  // the same again
-        if (auto button = s.button.get(); button && KeepsTile(s, button)) {
-            s.tileUri = uri;
-            continue;
-        }
         NoteIconChange();
-        ResetSwap(s);
-        if (auto image = s.image.get()) UpdateSwap(s, image);
+        auto retryAt = std::chrono::steady_clock::now() +
+                       std::chrono::milliseconds(kSquircleRetryMs);
+        if (s.retry) retryAt = std::min(retryAt, s.retryAt);
+        RefreshStock(s);
+        if (s.stock.try_as<wuxm::Imaging::WriteableBitmap>()) {
+            if (auto image = s.image.get()) UpdateSwap(s, image);
+        } else {
+            // Coalesce URI/decoded notifications before exposing stock for a
+            // render. ImageOpened still invalidates when the URI is unchanged.
+            s.retry = true;
+            s.retryAt = retryAt;
+            ArmSquircleRetry();
+        }
     }
 }
 
@@ -5078,6 +5127,9 @@ void ArmSquircleRetry() {
     for (auto& s : g_iconSwaps) {
         if (s.retry) next = std::min(next, s.retryAt);
         if (s.hidden.get()) next = std::min(next, s.hiddenUntil);
+        if (s.verifyAt != std::chrono::steady_clock::time_point{} && s.image.get()) {
+            next = std::min(next, s.verifyAt);
+        }
     }
     if (next == std::chrono::steady_clock::time_point::max()) {
         KillTimer(window, kSquircleRetryTimer);
@@ -5089,10 +5141,24 @@ void ArmSquircleRetry() {
 }
 
 // Icons not drawn yet, tried again when due.
+void VerifyStockPixels(IconSwap& s, wuxc::Image const& image);
+
 void RetrySquircles() {
+    if (g_unloading) return;
     auto now = std::chrono::steady_clock::now();
-    for (auto& s : g_iconSwaps) {
+    for (auto it = g_iconSwaps.begin(); it != g_iconSwaps.end();) {
+        auto& s = *it++;
         if (s.hidden.get() && s.hiddenUntil <= now) ShowIconAgain(s);  // its tile's too slow
+        auto image = s.image.get();
+        auto button = s.button.get();
+        if (image && button && ButtonAppId(button) != s.appId) {
+            Try([&] { UpdateAppIcon(image, button); }, L"Icon owner");
+            continue;  // UpdateAppIcon can remove this swap
+        }
+        if (s.verifyAt != std::chrono::steady_clock::time_point{} && s.verifyAt <= now) {
+            s.verifyAt = now + kStockVerifyEvery;
+            if (image) Try([&] { VerifyStockPixels(s, image); }, L"Icon pixels");
+        }
         if (!s.retry || s.retryAt > now) continue;
         s.retry = false;
         if (auto image = s.image.get()) Try([&] { UpdateSwap(s, image); }, L"Squircle icon");
@@ -5259,10 +5325,11 @@ bool SquircleFromShell(IconSwap& s, wuxc::Image const& image) {
     IconPixels tile = MakeSquircleIcon(std::move(pixels), w, h);
     if (!tile.size) return false;
     s.shown = BitmapFromPixels(tile.size, tile.size, tile.pixels);
-    s.tileUri = UriText(s.stock);
-    s.tileMadeAt = std::chrono::steady_clock::now();
+    s.shellTile = true;
+    s.retry = false;
     ShowSwap(s, image);
     ShowIconAgain(s);
+    s.refreshPixels = false;
     return true;
 }
 
@@ -5276,7 +5343,14 @@ void RetrySquircleSoon(IconSwap& s) {
         auto image = s.image.get();
         if (image && SquircleFromShell(s, image)) return;
     }
-    if (s.retries > kSquircleRetries + kSquircleSlowRetries) return;
+    if (s.retries > kSquircleRetries + kSquircleSlowRetries) {
+        s.refreshPixels = false;
+        s.shown = nullptr;
+        s.shellTile = false;
+        if (auto image = s.image.get()) ShowSwap(s, image);
+        ShowIconAgain(s);
+        return;
+    }
     auto delay = s.retries > kSquircleRetries
                      ? std::chrono::steady_clock::duration(kSquircleSlowRetryDelay)
                      : std::chrono::steady_clock::duration(
@@ -5290,9 +5364,16 @@ void RetrySquircleSoon(IconSwap& s) {
 // next time, what holds it is drawn instead.
 void OnStockPixels(winrt::weak_ref<wuxc::Image> const& weak, wuxm::ImageSource const& stock,
                    int generation, bool refused, std::vector<BYTE> pixels, int w, int h) {
+    if (g_unloading) return;
     auto image = weak.get();
     IconSwap* s = image ? FindSwap(image) : nullptr;
     if (!s || s->generation != generation) return;  // gone, or its icon changed since
+    auto button = s->button.get();
+    if (!button) {
+        ResetSwap(*s);
+        return ShowIconAgain(*s);
+    }
+    if (ButtonAppId(button) != s->appId) return UpdateAppIcon(image, button);
     s->rendering = false;
     s->render = nullptr;
     bool plain = s->look == IconLook::Plain;
@@ -5302,14 +5383,51 @@ void OnStockPixels(winrt::weak_ref<wuxc::Image> const& weak, wuxm::ImageSource c
     if (refused && !s->renderParent) {
         s->renderParent = true;
         if (s->hidden.get()) HideTillMade(*s, image);
+        if (s->shellTile) ShowSwap(*s, image);
         return RetrySquircleSoon(*s);
     }
-    if (pixels.empty() || w <= 0 || h <= 0) return RetrySquircleSoon(*s);
+    if (w <= 0 || h <= 0 || pixels.size() < (size_t)w * h * 4) {
+        if (!s->shellTile) return RetrySquircleSoon(*s);
+        s->pixels.clear();
+        s->pixelWidth = s->pixelHeight = 0;
+        s->refreshPixels = s->retry = false;
+        ShowSwap(*s, image);  // restore the shell tile after the stock render
+        return ShowIconAgain(*s);
+    }
+    pixels.resize((size_t)w * h * 4);
+    bool samePixels = s->pixelWidth == w && s->pixelHeight == h && s->pixels == pixels;
+    if (!samePixels && !s->shellTile) {
+        s->shown = nullptr;
+        s->checked = false;
+    }
+    s->pixels = pixels;
+    s->pixelWidth = w;
+    s->pixelHeight = h;
     if (RECT r = ShownBounds(pixels, w, h); r.right < r.left) {
         // Nothing drawn, maybe as hiding it hid it from the drawing too:
         // shown, and tried again.
+        ShowSwap(*s, image);
         ShowIconAgain(*s);
-        return RetrySquircleSoon(*s);
+        if (!s->shellTile) return RetrySquircleSoon(*s);
+        s->refreshPixels = s->retry = false;
+        return;
+    }
+    // Valid stock must replace even a shell tile with matching earlier bytes.
+    if (s->shellTile) {
+        s->shown = nullptr;
+        s->shellTile = false;
+    }
+    s->refreshPixels = false;
+    if ((plain ? s->checked : (bool)s->shown) && samePixels) {
+        ShowSwap(*s, image);
+        return ShowIconAgain(*s);
+    }
+    if (!plain) {
+        if (auto tile = CachedSquircle(stock, s->appId, pixels, w, h)) {
+            s->shown = tile;
+            ShowSwap(*s, image);
+            return ShowIconAgain(*s);
+        }
     }
     bool small = Undersized(pixels, w, h);
     bool fromStart = small && UseStartIcon(*s, image, pixels, w, h);
@@ -5319,10 +5437,10 @@ void OnStockPixels(winrt::weak_ref<wuxc::Image> const& weak, wuxm::ImageSource c
     }
 
     if (plain) {
+        s->shown = nullptr;
         s->checked = true;
-        s->tileUri = UriText(stock);
         ShowIconAgain(*s);
-        if (!small) return;  // the taskbar's own is fine
+        if (!small) return ShowSwap(*s, image);  // the taskbar's own is fine
         if (fromStart) {
             s->shown = BitmapFromPixels(w, h, pixels);
         } else {
@@ -5337,17 +5455,49 @@ void OnStockPixels(winrt::weak_ref<wuxc::Image> const& weak, wuxm::ImageSource c
     IconPixels tile = MakeSquircleIcon(std::move(pixels), w, h);
     if (!tile.size) return RetrySquircleSoon(*s);
     s->shown = BitmapFromPixels(tile.size, tile.size, tile.pixels);
-    s->tileUri = UriText(stock);
-    s->tileMadeAt = std::chrono::steady_clock::now();
-    CacheSquircle(stock, s->appId, s->shown);
+    CacheSquircle(stock, s->appId, s->shown, s->pixels, s->pixelWidth, s->pixelHeight);
     ShowSwap(*s, image);
     ShowIconAgain(*s);
 }
 
 std::vector<BYTE> BufferBytes(wss::IBuffer const& buffer) {
+    if (!buffer || !buffer.Length()) return {};
     BYTE* data = nullptr;
     winrt::check_hresult(buffer.as<IDockBufferByteAccess>()->Buffer(&data));
+    if (!data) return {};
     return std::vector<BYTE>(data, data + buffer.Length());
+}
+
+// Only raw, UI-thread bitmap reads run on the timer. Unchanged bytes never
+// start a render, replace a Source, or rebuild a tile.
+void VerifyStockPixels(IconSwap& s, wuxc::Image const& image) {
+    auto bitmap = s.stock ? s.stock.try_as<wuxm::Imaging::WriteableBitmap>() : nullptr;
+    if (!bitmap) return;
+    int w = bitmap.PixelWidth(), h = bitmap.PixelHeight();
+    auto pixels = BufferBytes(bitmap.PixelBuffer());
+    if (w <= 0 || h <= 0 || pixels.size() < (size_t)w * h * 4) {
+        if (s.shellTile) {
+            // Only stock-derived artwork is invalidated by unreadable stock.
+            s.pixels.clear();
+            s.pixelWidth = s.pixelHeight = 0;
+            s.refreshPixels = s.retry = false;
+            return;
+        }
+        if (s.shown || s.checked || !s.pixels.empty()) {
+            // The last verified artwork is no longer usable. Drop it once,
+            // including pending work, but keep polling for valid bytes again.
+            ForgetCachedSquircle(s.stock);
+            ResetSwap(s);
+            s.verifyAt = std::chrono::steady_clock::now() + kStockVerifyEvery;
+            ShowSwap(s, image);
+            ShowIconAgain(s);
+        }
+        return;
+    }
+    pixels.resize((size_t)w * h * 4);
+    if (s.pixelWidth == w && s.pixelHeight == h && s.pixels == pixels) return;
+    RefreshStock(s);
+    UpdateSwap(s, image);
 }
 
 // Of `w` x `h` pixels drawn from something `whole` big, the part `rect` covers
@@ -5384,7 +5534,6 @@ void RequestSquircle(IconSwap& s, wuxc::Image const& image) {
     if (s.rendering || !s.stock || s.retries > kSquircleRetries + kSquircleSlowRetries) return;
     if (std::chrono::steady_clock::now() < s.waitUntil) return;  // on the retry timer
     if (g_iconsSettling) return WaitForIconsToSettle();
-    if (image.Source() != s.stock) return;
     if (image.ActualWidth() <= 0 || image.ActualHeight() <= 0) return RetrySquircleSoon(s);
     auto weak = winrt::make_weak(image);
     auto stock = s.stock;
@@ -5394,8 +5543,15 @@ void RequestSquircle(IconSwap& s, wuxc::Image const& image) {
         return OnStockPixels(weak, stock, generation, false, BufferBytes(bitmap.PixelBuffer()),
                              bitmap.PixelWidth(), bitmap.PixelHeight());
     }
+    // RenderTargetBitmap draws the Image, not its Source. Ignore this internal
+    // write in OnIconSourceChanged and put the tile back after validation.
+    SetSwapSource(s, image, stock);
+    ApplyIconScale(image);
     auto queue = winrt::Windows::System::DispatcherQueue::GetForCurrentThread();
-    if (!queue) return;
+    if (!queue) {
+        ShowSwap(s, image);
+        return RetrySquircleSoon(s);
+    }
 
     int px = (int)std::ceil(g_size.icon * g_settings.scale);
     wux::UIElement drawn = image;
